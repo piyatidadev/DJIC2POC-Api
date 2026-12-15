@@ -1,0 +1,8 @@
+.git
+.github
+deploy
+docs
+**/*_test.go
+*.md
+.gitlab-ci.yml
+.go

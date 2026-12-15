@@ -1,0 +1,124 @@
+# DJI C2 POC — one-server deployment.
+#
+#   cp deploy/.env.example deploy/.env      # then edit
+#   sh deploy/gen-secrets.sh                # creates deploy/secrets/*
+#   docker compose -f deploy/compose.yaml --env-file deploy/.env up -d
+#
+# Sprint 1 services: traefik, postgres (PostGIS), redis, c2-server, web.
+# Mosquitto, MinIO, SRS and coturn join in sprints 1–2 as their modules land.
+
+name: dji-c2
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  traefik:
+    <<: *restart
+    image: traefik:v3.5
+    command:
+      - --providers.file.directory=/etc/traefik/dynamic
+      - --providers.file.watch=true
+      - --entrypoints.web.address=:80
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --accesslog=true
+      - --log.level=INFO
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./traefik/dynamic:/etc/traefik/dynamic:ro
+      - ./traefik/certs:/certs:ro
+    networks: [edge]
+    depends_on:
+      c2-server: { condition: service_started }
+      web: { condition: service_started }
+    deploy:
+      resources: { limits: { cpus: "0.5", memory: 256M } }
+
+  postgres:
+    <<: *restart
+    image: postgis/postgis:16-3.5
+    environment:
+      POSTGRES_DB: c2
+      POSTGRES_USER: c2
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [postgres_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U c2 -d c2"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    deploy:
+      resources: { limits: { cpus: "1.25", memory: 4G } }
+
+  redis:
+    <<: *restart
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "no", "--save", "", "--maxmemory", "384mb", "--maxmemory-policy", "noeviction"]
+    networks: [internal]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    deploy:
+      resources: { limits: { cpus: "0.25", memory: 512M } }
+
+  c2-server:
+    <<: *restart
+    image: ${C2_SERVER_IMAGE:-registry.gitlab.com/djic2poc/djic2poc-api/c2-server}:${C2_SERVER_TAG:-latest}
+    environment:
+      C2_ENV: ${C2_ENV:-prod}
+      C2_PUBLIC_HOST: ${C2_PUBLIC_HOST}
+      C2_WORKSPACE_ID: ${C2_WORKSPACE_ID}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      PG_DSN: postgres://c2@postgres:5432/c2?sslmode=disable
+      PG_PASSWORD_FILE: /run/secrets/postgres_password
+      REDIS_URL: redis://redis:6379/0
+      JWT_KEY_FILE: /run/secrets/jwt_key
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      TRUSTED_PROXIES: 172.16.0.0/12,10.0.0.0/8,192.168.0.0/16
+      BOOTSTRAP_ADMIN_USER: ${BOOTSTRAP_ADMIN_USER:-admin}
+      BOOTSTRAP_ADMIN_PASSWORD_FILE: /run/secrets/bootstrap_admin_password
+    secrets: [postgres_password, jwt_key, bootstrap_admin_password]
+    networks: [edge, internal]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      # distroless has no shell or curl; the binary is checked by Traefik and /readyz.
+      disable: true
+    deploy:
+      resources: { limits: { cpus: "2", memory: 2G } }
+
+  web:
+    <<: *restart
+    image: ${C2_WEB_IMAGE:-registry.gitlab.com/djic2poc/djic2poc-client/c2-web}:${C2_WEB_TAG:-latest}
+    environment:
+      NODE_ENV: production
+    networks: [edge]
+    deploy:
+      resources: { limits: { cpus: "1", memory: 1G } }
+
+networks:
+  edge: {}
+  # Postgres and Redis are only reachable from here, never published.
+  internal:
+    internal: true
+
+volumes:
+  pgdata: {}
+
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password
+  jwt_key:
+    file: ./secrets/jwt_key
+  bootstrap_admin_password:
+    file: ./secrets/bootstrap_admin_password

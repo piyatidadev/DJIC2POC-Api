@@ -1,0 +1,19 @@
+# build output
+/bin/
+/c2-server
+*.exe
+
+# local config and secrets — never commit real values
+deploy/.env
+deploy/secrets/*
+!deploy/secrets/README.md
+deploy/traefik/certs/*
+!deploy/traefik/certs/README.md
+
+# editors
+.idea/
+.vscode/
+*.swp
+
+# GitLab CI module cache
+/.go/

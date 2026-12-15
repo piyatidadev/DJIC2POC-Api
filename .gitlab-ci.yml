@@ -1,0 +1,76 @@
+# c2-server pipeline: lint, test (unit + PostGIS integration), image.
+# Images go to this project's registry, tagged with the commit SHA so the
+# POC server rolls back by changing C2_SERVER_TAG.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+stages: [test, build]
+
+variables:
+  GOPATH: $CI_PROJECT_DIR/.go
+  GOFLAGS: -mod=readonly
+  IMAGE: $CI_REGISTRY_IMAGE/c2-server
+
+.go:
+  image: golang:1.26
+  cache:
+    key:
+      files: [go.sum]
+    paths: [.go/pkg/mod/]
+
+lint:
+  stage: test
+  image: golangci/golangci-lint:latest
+  script:
+    - golangci-lint run ./...
+
+test:
+  stage: test
+  extends: .go
+  services:
+    - name: postgis/postgis:16-3.5
+      alias: postgres
+  variables:
+    POSTGRES_DB: c2_test
+    POSTGRES_USER: c2
+    POSTGRES_PASSWORD: c2
+    TEST_PG_DSN: postgres://c2:c2@postgres:5432/c2_test?sslmode=disable
+  script:
+    - test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+    - go vet ./... && go vet -tags integration ./...
+    - go test -race -count=1 ./...
+    - for i in $(seq 60); do (echo > /dev/tcp/postgres/5432) 2>/dev/null && break; sleep 1; done
+    - go test -race -count=1 -tags integration ./internal/...
+
+compose-config:
+  stage: test
+  image: docker:27-cli
+  script:
+    - mkdir -p deploy/secrets
+    - for s in postgres_password jwt_key bootstrap_admin_password; do echo x > deploy/secrets/$s; done
+    - cp deploy/.env.example deploy/.env
+    - docker compose -f deploy/compose.yaml --env-file deploy/.env config -q
+    - docker compose -f deploy/compose.yaml -f deploy/compose.dev.yaml --env-file deploy/.env config -q
+
+image:
+  stage: build
+  image: docker:27
+  services: [docker:27-dind]
+  variables:
+    DOCKER_TLS_CERTDIR: /certs
+  script:
+    - docker build --build-arg VERSION=$CI_COMMIT_SHA -t $IMAGE:$CI_COMMIT_SHA .
+    # Merge requests only prove the image builds; the default branch publishes it.
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
+        echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+        docker tag $IMAGE:$CI_COMMIT_SHA $IMAGE:latest
+        docker push $IMAGE:$CI_COMMIT_SHA
+        docker push $IMAGE:latest
+      fi

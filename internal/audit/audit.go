@@ -1,0 +1,69 @@
+// Package audit records admin and user actions in the append-only audit_log.
+// Sprint 1 covers writing; the search API (GET /api/v1/audit) comes with the
+// audit screen.
+package audit
+
+import (
+	"context"
+	"encoding/json"
+	"net/netip"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Actions written by the auth module. Other modules add their own.
+const (
+	ActionLogin        = "auth.login"
+	ActionLoginFailed  = "auth.login_failed"
+	ActionLoginLocked  = "auth.login_locked"
+	ActionLogout       = "auth.logout"
+	ActionRefreshReuse = "auth.refresh_reuse"
+	ActionUserCreate   = "user.create"
+	ActionUserUpdate   = "user.update"
+	ActionBootstrap    = "user.bootstrap_admin"
+)
+
+type Entry struct {
+	UserID   string // empty when unknown (e.g. failed login)
+	Username string
+	Action   string
+	Target   string
+	Detail   map[string]any
+	IP       string
+	TS       time.Time
+}
+
+// Recorder is what other modules depend on.
+type Recorder interface {
+	Record(ctx context.Context, e Entry) error
+}
+
+type PGRecorder struct{ pool *pgxpool.Pool }
+
+func NewPGRecorder(pool *pgxpool.Pool) *PGRecorder { return &PGRecorder{pool: pool} }
+
+func (r *PGRecorder) Record(ctx context.Context, e Entry) error {
+	detail := e.Detail
+	if detail == nil {
+		detail = map[string]any{}
+	}
+	b, err := json.Marshal(detail)
+	if err != nil {
+		return err
+	}
+	var ip *string
+	if a, err := netip.ParseAddr(e.IP); err == nil {
+		s := a.String()
+		ip = &s
+	}
+	ts := e.TS
+	if ts.IsZero() {
+		ts = time.Now()
+	}
+	_, err = r.pool.Exec(ctx,
+		`INSERT INTO audit_log (user_id, username, action, target, detail, ip, ts)
+		 VALUES (NULLIF($1, '')::uuid, NULLIF($2, ''), $3, NULLIF($4, ''), $5, $6::inet, $7)`,
+		e.UserID, e.Username, e.Action, e.Target, b, ip, ts)
+	return err
+}

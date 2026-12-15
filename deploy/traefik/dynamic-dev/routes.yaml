@@ -1,0 +1,21 @@
+# Development routes: plain HTTP on :80, no certificates needed.
+http:
+  routers:
+    api:
+      rule: "PathPrefix(`/api/`) || Path(`/healthz`) || Path(`/readyz`)"
+      entryPoints: [web]
+      service: c2-server
+      priority: 100
+    web:
+      rule: "PathPrefix(`/`)"
+      entryPoints: [web]
+      service: web
+      priority: 1
+
+  services:
+    c2-server:
+      loadBalancer:
+        servers: [{ url: "http://c2-server:8080" }]
+    web:
+      loadBalancer:
+        servers: [{ url: "http://web:3000" }]

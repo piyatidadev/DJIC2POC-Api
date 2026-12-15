@@ -1,0 +1,182 @@
+openapi: 3.1.0
+info:
+  title: DJI C2 POC — web API
+  version: 0.1.0
+  description: |
+    API used by the C2 web console, under /api/v1 (ADR-5). Pilot 2 paths
+    (/pilot-api, /manage, /media, /storage) are added in later sprints and
+    follow the DJI documentation exactly.
+
+    Errors always have the shape `{"error":{"code":"...","message":"..."}}`.
+servers:
+  - url: /api/v1
+security:
+  - bearer: []
+
+paths:
+  /auth/login:
+    post:
+      summary: Log in
+      security: []
+      description: |
+        Returns an access token (15 min) and sets the httpOnly refresh cookie
+        `c2_refresh` (7 days, Path=/api/v1/auth, SameSite=Strict).
+        After 5 failures from the same IP for the same username the pair is
+        locked for 15 minutes (429 with Retry-After).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string, format: password }
+      responses:
+        "200": { $ref: "#/components/responses/Session" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+
+  /auth/refresh:
+    post:
+      summary: Rotate the refresh cookie and get a new access token
+      security: [{ refreshCookie: [] }]
+      description: |
+        The presented refresh token is revoked and a new one is set. Presenting
+        a token that was already used revokes every session of that user.
+        Clients must not send two refreshes in parallel.
+      responses:
+        "200": { $ref: "#/components/responses/Session" }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /auth/logout:
+    post:
+      summary: Revoke the refresh cookie
+      security: [{ refreshCookie: [] }]
+      responses:
+        "204": { description: Logged out (also when the cookie was missing or unknown) }
+
+  /me:
+    get:
+      summary: Current user
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { $ref: "#/components/schemas/User" } } }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /users:
+    get:
+      summary: List users (admin)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/User" } }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      summary: Create a user (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, display_name, role, password]
+              properties:
+                username: { type: string, pattern: "^[a-z0-9._-]{3,32}$" }
+                display_name: { type: string, minLength: 1, maxLength: 64 }
+                role: { $ref: "#/components/schemas/Role" }
+                password: { type: string, format: password, minLength: 10, maxLength: 128 }
+      responses:
+        "201":
+          description: Created
+          content: { application/json: { schema: { $ref: "#/components/schemas/User" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /users/{id}:
+    patch:
+      summary: Update a user (admin)
+      description: |
+        Changing role or password, or disabling, revokes the user's refresh
+        tokens. An admin cannot disable or demote themself.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                display_name: { type: string, minLength: 1, maxLength: 64 }
+                role: { $ref: "#/components/schemas/Role" }
+                disabled: { type: boolean }
+                password: { type: string, format: password, minLength: 10, maxLength: 128 }
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { $ref: "#/components/schemas/User" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+    refreshCookie: { type: apiKey, in: cookie, name: c2_refresh }
+
+  schemas:
+    Role:
+      type: string
+      enum: [viewer, operator, admin]
+    User:
+      type: object
+      required: [id, username, display_name, role, disabled, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string }
+        display_name: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        disabled: { type: boolean }
+        last_login_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, examples: [invalid_credentials, login_locked, token_invalid, forbidden] }
+            message: { type: string }
+
+  responses:
+    Session:
+      description: Logged in
+      headers:
+        Set-Cookie: { schema: { type: string }, description: "c2_refresh=…; HttpOnly; Secure; SameSite=Strict" }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [access_token, token_type, expires_in, expires_at, user]
+            properties:
+              access_token: { type: string }
+              token_type: { type: string, const: Bearer }
+              expires_in: { type: integer }
+              expires_at: { type: string, format: date-time }
+              user: { $ref: "#/components/schemas/User" }
+    Error:
+      description: Error
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }

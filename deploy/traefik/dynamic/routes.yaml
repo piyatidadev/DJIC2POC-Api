@@ -1,0 +1,42 @@
+# Production routes (HTTPS on :443). Certificates: see ../certs/README.md.
+http:
+  routers:
+    api:
+      rule: "PathPrefix(`/api/`) || Path(`/healthz`) || Path(`/readyz`)"
+      entryPoints: [websecure]
+      service: c2-server
+      middlewares: [security-headers]
+      tls: {}
+      priority: 100
+    web:
+      rule: "PathPrefix(`/`)"
+      entryPoints: [websecure]
+      service: web
+      middlewares: [security-headers]
+      tls: {}
+      priority: 1
+
+  services:
+    c2-server:
+      loadBalancer:
+        servers: [{ url: "http://c2-server:8080" }]
+        healthCheck: { path: /healthz, interval: 10s, timeout: 2s }
+    web:
+      loadBalancer:
+        servers: [{ url: "http://web:3000" }]
+
+  middlewares:
+    security-headers:
+      headers:
+        frameDeny: true
+        contentTypeNosniff: true
+        referrerPolicy: same-origin
+        stsSeconds: 31536000
+
+tls:
+  certificates:
+    - certFile: /certs/c2.crt
+      keyFile: /certs/c2.key
+  options:
+    default:
+      minVersion: VersionTLS12
