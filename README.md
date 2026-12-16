@@ -44,9 +44,8 @@ DJI C2 POC/
 ```
 
 ```sh
-cp deploy/.env.example deploy/.env       # set C2_ENV=dev, COOKIE_SECURE=false
 sh deploy/gen-secrets.sh                 # prints the first admin password
-docker compose -f deploy/compose.yaml -f deploy/compose.dev.yaml --env-file deploy/.env up -d --build
+docker compose -f deploy/compose.yaml -f deploy/compose.dev.yaml --env-file deploy/.env.dev up -d --build
 ```
 
 Open http://localhost and log in as `admin`.

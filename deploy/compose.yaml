@@ -1,6 +1,6 @@
 # DJI C2 POC — one-server deployment.
 #
-#   cp deploy/.env.example deploy/.env      # then edit
+#   cp deploy/.env.example deploy/.env      # server only, then edit (git-ignored)
 #   sh deploy/gen-secrets.sh                # creates deploy/secrets/*
 #   docker compose -f deploy/compose.yaml --env-file deploy/.env up -d
 #

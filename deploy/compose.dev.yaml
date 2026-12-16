@@ -1,7 +1,7 @@
 # Development overlay: builds images from source, serves plain HTTP on :80
 # and publishes Postgres/Redis on localhost for debugging.
 #
-#   docker compose -f deploy/compose.yaml -f deploy/compose.dev.yaml --env-file deploy/.env up -d --build
+#   docker compose -f deploy/compose.yaml -f deploy/compose.dev.yaml --env-file deploy/.env.dev up -d --build
 #
 # WEB_CONTEXT points at the DJIC2POC-Client checkout (default: sibling folder).
 
