@@ -34,8 +34,8 @@ role check always happens on the server.
 
 ## Run locally
 
-Requires Docker with Compose v2. Clone both projects from
-https://gitlab.com/djic2poc side by side:
+Requires Docker with Compose 2.24+ (Docker Desktop, or Docker Engine in
+WSL). Clone both projects from https://gitlab.com/djic2poc side by side:
 
 ```
 DJI C2 POC/
@@ -43,12 +43,23 @@ DJI C2 POC/
 └─ DJIC2POC-Client/
 ```
 
+Then, in `DJIC2POC-Api`, one command starts everything (web, c2-server,
+PostgreSQL/PostGIS, Redis, Traefik) and applies the migrations:
+
 ```sh
-sh deploy/gen-secrets.sh                 # prints the first admin password
-docker compose -f deploy/compose.yaml -f deploy/compose.dev.yaml --env-file deploy/.env.dev up -d --build
+docker compose up -d --build
 ```
 
-Open http://localhost and log in as `admin`.
+Open http://localhost and log in as `admin` / `admin-dev-1234`.
+Stop with `docker compose down` (`down -v` also deletes the database).
+
+The dev stack uses fixed, committed values from `deploy/.env.dev` and
+`deploy/dev-secrets/`, so it needs no setup. Port 80 and 127.0.0.1:5434 /
+6379 must be free.
+
+A real server instead copies `deploy/.env.example` to `deploy/.env`, runs
+`sh deploy/gen-secrets.sh` and starts
+`docker compose -f deploy/compose.yaml --env-file deploy/.env up -d`.
 
 Without Docker for the web, run `c2-server` with `go run ./cmd/c2-server`
 (Postgres and Redis from the dev compose) and `npm run dev` in the client;
@@ -59,7 +70,7 @@ Next.js forwards `/api/*` to `http://localhost:8080`.
 ```sh
 go test ./...                                                    # unit
 TEST_PG_DSN=postgres://c2:c2@localhost:5432/c2_test?sslmode=disable \
-  go test -tags integration ./internal/...                       # needs PostGIS
+  go test -tags integration ./...                                # needs PostGIS
 ```
 
 ## Configuration
@@ -76,6 +87,7 @@ TEST_PG_DSN=postgres://c2:c2@localhost:5432/c2_test?sslmode=disable \
 | `TRUSTED_PROXIES` | — | CIDRs whose `X-Forwarded-For` is trusted |
 | `BOOTSTRAP_ADMIN_USER`, `BOOTSTRAP_ADMIN_PASSWORD_FILE` | `admin` | used only when `users` is empty |
 | `MIGRATE_ON_START` | `true` | |
+| `TELEMETRY_KEEP_DAYS` | `180` | daily `telemetry_point` partitions older than this are dropped hourly |
 
 Every secret `X` can be given as `X_FILE` (Docker secret) or, in dev, `X`.
 

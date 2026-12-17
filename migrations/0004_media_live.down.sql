@@ -1,0 +1,3 @@
+DROP TABLE IF EXISTS recording;
+DROP TABLE IF EXISTS live_stream;
+DROP TABLE IF EXISTS media_file;

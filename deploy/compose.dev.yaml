@@ -1,7 +1,7 @@
-# Development overlay: builds images from source, serves plain HTTP on :80
-# and publishes Postgres/Redis on localhost for debugging.
+# Development overlay: builds images from source, serves plain HTTP on :80,
+# publishes Postgres/Redis on localhost and uses the committed dev secrets.
 #
-#   docker compose -f deploy/compose.yaml -f deploy/compose.dev.yaml --env-file deploy/.env.dev up -d --build
+# Normally started through ../compose.yaml:   docker compose up -d --build
 #
 # WEB_CONTEXT points at the DJIC2POC-Client checkout (default: sibling folder).
 
@@ -20,7 +20,7 @@ services:
 
   postgres:
     networks: [internal, devhost]
-    ports: ["127.0.0.1:5432:5432"]
+    ports: ["127.0.0.1:5434:5432"]
 
   redis:
     networks: [internal, devhost]
@@ -45,3 +45,13 @@ networks:
   # The prod "internal" network has no host access; this one lets the dev
   # machine reach the published Postgres/Redis ports.
   devhost: {}
+
+# Fixed, committed dev values (see dev-secrets/README.md) so no setup step is
+# needed. Production keeps using ./secrets/ from gen-secrets.sh.
+secrets:
+  postgres_password:
+    file: ./dev-secrets/postgres_password
+  jwt_key:
+    file: ./dev-secrets/jwt_key
+  bootstrap_admin_password:
+    file: ./dev-secrets/bootstrap_admin_password

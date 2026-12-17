@@ -1,0 +1,4 @@
+DROP TABLE IF EXISTS pilot_session;
+DROP TABLE IF EXISTS gateway_link;
+DROP TABLE IF EXISTS device;
+DROP TABLE IF EXISTS enrollment;

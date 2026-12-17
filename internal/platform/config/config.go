@@ -36,6 +36,8 @@ type Config struct {
 
 	TrustedProxies []string
 
+	TelemetryKeepDays int // telemetry_point retention (doc: 180 days)
+
 	BootstrapAdminUser     string
 	BootstrapAdminPassword string
 }
@@ -53,6 +55,8 @@ func Load() (Config, error) {
 		CookieSecure:   envBool("COOKIE_SECURE", true),
 		LoginMaxFail:   envInt("LOGIN_MAX_FAIL", 5),
 		TrustedProxies: envList("TRUSTED_PROXIES", nil),
+
+		TelemetryKeepDays: envInt("TELEMETRY_KEEP_DAYS", 180),
 
 		BootstrapAdminUser: env("BOOTSTRAP_ADMIN_USER", "admin"),
 	}
@@ -108,6 +112,9 @@ func (c Config) validate() []error {
 	}
 	if c.AccessTTL <= 0 || c.RefreshTTL <= c.AccessTTL {
 		errs = append(errs, errors.New("REFRESH_TTL must be longer than ACCESS_TTL"))
+	}
+	if c.TelemetryKeepDays < 1 {
+		errs = append(errs, errors.New("TELEMETRY_KEEP_DAYS must be >= 1"))
 	}
 	if c.LoginMaxFail < 1 {
 		errs = append(errs, errors.New("LOGIN_MAX_FAIL must be >= 1"))

@@ -89,7 +89,8 @@ func run(cfg config.Config, log zerolog.Logger) error {
 	if created {
 		log.Warn().Str("username", cfg.BootstrapAdminUser).Msg("created first admin user; change its password after login")
 	}
-	go cleanupLoop(ctx, log, tokens)
+	maintainPartitions(ctx, log, pool, cfg.TelemetryKeepDays)
+	go cleanupLoop(ctx, log, pool, tokens, cfg.TelemetryKeepDays)
 
 	// ---- HTTP ----
 	app := fiber.New(fiber.Config{
@@ -169,8 +170,9 @@ func accessLog(log zerolog.Logger) fiber.Handler {
 	}
 }
 
-// cleanupLoop deletes refresh tokens that expired over a day ago.
-func cleanupLoop(ctx context.Context, log zerolog.Logger, tokens *authrepo.Tokens) {
+// cleanupLoop runs hourly housekeeping: expired refresh tokens and telemetry
+// partitions.
+func cleanupLoop(ctx context.Context, log zerolog.Logger, pool *pgxpool.Pool, tokens *authrepo.Tokens, keepDays int) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
@@ -184,6 +186,20 @@ func cleanupLoop(ctx context.Context, log zerolog.Logger, tokens *authrepo.Token
 			} else if n > 0 {
 				log.Info().Int64("deleted", n).Msg("refresh token cleanup")
 			}
+			maintainPartitions(ctx, log, pool, keepDays)
 		}
+	}
+}
+
+// maintainPartitions keeps daily telemetry partitions ready. A failure is
+// logged, not fatal: rows still land in the default partition.
+func maintainPartitions(ctx context.Context, log zerolog.Logger, pool *pgxpool.Pool, keepDays int) {
+	created, dropped, err := db.MaintainTelemetryPartitions(ctx, pool, keepDays)
+	if err != nil {
+		log.Error().Err(err).Msg("telemetry partition maintenance")
+		return
+	}
+	if created > 0 || dropped > 0 {
+		log.Info().Int("created", created).Int("dropped", dropped).Msg("telemetry partitions")
 	}
 }
