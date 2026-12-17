@@ -1,6 +1,6 @@
 # Development secrets — NOT secret
 
-These fixed values let `docker compose up` (repo root) start the dev stack
+These fixed values let `docker compose -f Docker-compose.yaml up` (repo root) start the dev stack
 with no setup. They are committed on purpose and are only used by
 `deploy/compose.dev.yaml`.
 

@@ -1,7 +1,8 @@
 # Development overlay: builds images from source, serves plain HTTP on :80,
 # publishes Postgres/Redis on localhost and uses the committed dev secrets.
 #
-# Normally started through ../compose.yaml:   docker compose up -d --build
+# Normally started through ../Docker-compose.yaml:
+#   docker compose -f Docker-compose.yaml up -d --build
 #
 # WEB_CONTEXT points at the DJIC2POC-Client checkout (default: sibling folder).
 
