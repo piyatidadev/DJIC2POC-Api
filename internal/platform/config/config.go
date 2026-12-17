@@ -125,7 +125,7 @@ func (c Config) validate() []error {
 // secret returns the content of $NAME_FILE if set, else $NAME.
 func secret(name string) (string, error) {
 	if path := os.Getenv(name + "_FILE"); path != "" {
-		b, err := os.ReadFile(path)
+		b, err := os.ReadFile(path) //nolint:gosec // path comes from the operator's own environment
 		if err != nil {
 			return "", fmt.Errorf("read %s_FILE: %w", name, err)
 		}

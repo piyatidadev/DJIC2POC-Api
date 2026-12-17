@@ -33,13 +33,13 @@ func RequireAuth(iss *token.Issuer) fiber.Handler {
 }
 
 // RequireRole must run after RequireAuth.
-func RequireRole(min domain.Role) fiber.Handler {
+func RequireRole(minRole domain.Role) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		p, ok := Principal(c)
 		if !ok {
 			return domain.ErrUnauthenticated
 		}
-		if !p.Role.AtLeast(min) {
+		if !p.Role.AtLeast(minRole) {
 			return domain.ErrForbidden
 		}
 		return c.Next()

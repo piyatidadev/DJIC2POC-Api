@@ -12,8 +12,11 @@ linters:
       excludes:
         - G101 # constant names like "token_invalid" are not credentials
   exclusions:
+    # comments: revive's "exported ... should have comment" rule.
+    # std-error-handling: unchecked Close/Flush errors in defers.
+    presets: [comments, std-error-handling]
     rules:
       - path: _test\.go
-        linters: [gosec, errcheck]
+        linters: [gosec, errcheck, bodyclose]
 formatters:
   enable: [gofmt]

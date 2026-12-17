@@ -19,9 +19,9 @@ var roleRank = map[Role]int{RoleViewer: 1, RoleOperator: 2, RoleAdmin: 3}
 
 func (r Role) Valid() bool { return roleRank[r] > 0 }
 
-// AtLeast reports whether r grants everything min grants
+// AtLeast reports whether r grants everything minRole grants
 // (admin ⊃ operator ⊃ viewer).
-func (r Role) AtLeast(min Role) bool { return r.Valid() && roleRank[r] >= roleRank[min] }
+func (r Role) AtLeast(minRole Role) bool { return r.Valid() && roleRank[r] >= roleRank[minRole] }
 
 type User struct {
 	ID           string     `json:"id"`

@@ -423,8 +423,8 @@ func validPassword(pw string) error {
 	return nil
 }
 
-func requireRole(p domain.Principal, min domain.Role) error {
-	if !p.Role.AtLeast(min) {
+func requireRole(p domain.Principal, minRole domain.Role) error {
+	if !p.Role.AtLeast(minRole) {
 		return domain.ErrForbidden
 	}
 	return nil

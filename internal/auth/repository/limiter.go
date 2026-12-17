@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -15,15 +16,15 @@ type LoginLimiter struct {
 	Lockout time.Duration
 }
 
-func NewLoginLimiter(rdb redis.Cmdable, max int, lockout time.Duration) *LoginLimiter {
-	return &LoginLimiter{rdb: rdb, Max: max, Lockout: lockout}
+func NewLoginLimiter(rdb redis.Cmdable, maxFail int, lockout time.Duration) *LoginLimiter {
+	return &LoginLimiter{rdb: rdb, Max: maxFail, Lockout: lockout}
 }
 
 func rlKey(k string) string { return "rl:login:" + k }
 
 func (l *LoginLimiter) Locked(ctx context.Context, key string) (bool, time.Duration, error) {
 	n, err := l.rdb.Get(ctx, rlKey(key)).Int()
-	if err == redis.Nil {
+	if errors.Is(err, redis.Nil) {
 		return false, 0, nil
 	}
 	if err != nil {
