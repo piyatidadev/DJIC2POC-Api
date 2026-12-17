@@ -234,3 +234,31 @@ func TestZonesAndMediaSearch(t *testing.T) {
 		t.Errorf("bbox search found %d (%v), want 1", n, err)
 	}
 }
+
+// Append-only triggers must also fire with session_replication_role = replica (0006).
+func TestAppendOnlyTriggersAlwaysFire(t *testing.T) {
+	ctx, tx := begin(t)
+	rows, err := tx.Query(ctx, `
+		SELECT tgname, tgenabled FROM pg_trigger
+		WHERE tgrelid IN ('audit_log'::regclass, 'command_log'::regclass) AND NOT tgisinternal`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for rows.Next() {
+		var name, enabled string
+		if err := rows.Scan(&name, &enabled); err != nil {
+			t.Fatal(err)
+		}
+		n++
+		if enabled != "A" {
+			t.Errorf("trigger %s: tgenabled = %q, want A (ENABLE ALWAYS)", name, enabled)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if n != 4 {
+		t.Errorf("want 4 append-only triggers, found %d", n)
+	}
+}

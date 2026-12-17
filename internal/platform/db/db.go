@@ -52,6 +52,9 @@ func Migrate(pool *pgxpool.Pool) (uint, error) {
 	if err != nil {
 		return 0, err
 	}
+	// Close releases the pool connection the driver holds; without it
+	// pool.Close() waits for that connection forever.
+	defer func() { _, _ = m.Close() }()
 	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
 		return 0, err
 	}
