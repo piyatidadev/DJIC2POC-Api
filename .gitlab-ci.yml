@@ -55,6 +55,9 @@ compose-config:
     - mkdir -p deploy/secrets
     - for s in jwt_key bootstrap_admin_password; do echo x > deploy/secrets/$s; done
     - cp deploy/.env.example deploy/.env
+    # .env.example leaves POSTGRES_PASSWORD empty: compose must refuse it
+    - "! docker compose -f deploy/compose.yaml --env-file deploy/.env config -q"
+    - echo POSTGRES_PASSWORD=x >> deploy/.env
     - docker compose -f deploy/compose.yaml --env-file deploy/.env config -q
     - docker compose -f deploy/compose.yaml -f deploy/compose.dev.yaml --env-file deploy/.env.dev config -q
     - docker compose -f Docker-compose.yaml config -q   # the one-command dev stack at the root

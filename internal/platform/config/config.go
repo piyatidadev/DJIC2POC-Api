@@ -69,7 +69,7 @@ func Load() (Config, error) {
 	if c.RefreshTTL, err = envDuration("REFRESH_TTL", 7*24*time.Hour); err != nil {
 		errs = append(errs, err)
 	}
-	if c.LoginLockout, err = envDuration("LOGIN_LOCKOUT", 15*time.Minute); err != nil {
+	if c.LoginLockout, err = envDuration("LOGIN_LOCKOUT", 1*time.Minute); err != nil {
 		errs = append(errs, err)
 	}
 

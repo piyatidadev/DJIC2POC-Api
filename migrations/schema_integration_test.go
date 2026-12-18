@@ -2,7 +2,7 @@
 
 // Checks the schema the migrations build. Needs PostgreSQL with PostGIS:
 //
-//	TEST_PG_DSN=postgres://c2:c2@localhost:5432/c2_test?sslmode=disable go test -tags integration ./migrations/
+//	TEST_PG_DSN=postgres://postgres:develop@localhost:5434/c2_test?sslmode=disable go test -tags integration ./migrations/
 //
 // Everything runs in one transaction that is rolled back, so the database is
 // left as the migrations made it.

@@ -2,6 +2,7 @@
 #
 #   cp deploy/.env.example deploy/.env      # server only, then edit (git-ignored)
 #   sh deploy/gen-secrets.sh                # creates deploy/secrets/* (POSTGRES_PASSWORD goes in deploy/.env)
+#   docker volume create dji-c2_pgdata      # once: the database volume (external)
 #   docker compose -f deploy/compose.yaml --env-file deploy/.env up -d
 #
 # Sprint 1 services: traefik, postgres (PostGIS), redis, c2-server, web.
@@ -11,6 +12,11 @@ name: dji-c2
 
 x-restart: &restart
   restart: unless-stopped
+
+# Stops `docker compose up/config` when POSTGRES_PASSWORD is unset or empty,
+# instead of postgres/c2-server failing later. Not passed to any container
+# (`docker compose config` does print it).
+x-require-postgres-password: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env (dev: deploy/.env.dev)}"
 
 services:
   traefik:
@@ -113,7 +119,12 @@ networks:
     internal: true
 
 volumes:
-  pgdata: {}
+  # External so `docker compose down -v` can never delete the database.
+  # Create it once per machine:  docker volume create dji-c2_pgdata
+  # Delete it on purpose only:   docker volume rm dji-c2_pgdata
+  pgdata:
+    external: true
+    name: dji-c2_pgdata
 
 secrets:
   # From POSTGRES_PASSWORD in the env file (deploy/.env, or deploy/.env.dev),

@@ -1,9 +1,10 @@
 # Whole DJI C2 POC dev stack — web, c2-server, Postgres/PostGIS, Redis,
 # Traefik — with one command from this folder:
 #
+#   docker volume create dji-c2_pgdata                        # once per machine
 #   docker compose -f Docker-compose.yaml up -d --build      # then open http://localhost (admin / admindev1234)
 #   docker compose -f Docker-compose.yaml logs -f c2-server  # follow the backend
-#   docker compose -f Docker-compose.yaml down               # stop (add -v to also wipe the database)
+#   docker compose -f Docker-compose.yaml down               # stop (the database volume is kept, even with -v)
 #
 # Docker only finds this name on its own on Windows/macOS (case-insensitive
 # file systems); on Linux and in CI always pass -f Docker-compose.yaml.

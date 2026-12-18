@@ -43,24 +43,28 @@ DJI C2 POC/
 └─ DJIC2POC-Client/
 ```
 
-Then, in `DJIC2POC-Api`, one command starts everything (web, c2-server,
-PostgreSQL/PostGIS, Redis, Traefik) and applies the migrations:
+Then, in `DJIC2POC-Api`, create the database volume (once per machine) and
+start everything (web, c2-server, PostgreSQL/PostGIS, Redis, Traefik); the
+migrations are applied on start:
 
 ```sh
+docker volume create dji-c2_pgdata
 docker compose -f Docker-compose.yaml up -d --build
 ```
 
 (`-f` is needed on Linux; Windows and macOS also find the file without it.)
 
 Open http://localhost and log in as `admin` / `admindev1234`.
-Stop with `docker compose -f Docker-compose.yaml down` (`down -v` also deletes the database).
+Stop with `docker compose -f Docker-compose.yaml down`. The database lives in
+the external volume `dji-c2_pgdata`, so restarts, `down` and even `down -v`
+keep it; only `docker volume rm dji-c2_pgdata` deletes it.
 
 The dev stack uses fixed, committed values from `deploy/.env.dev` and
 `deploy/dev-secrets/`, so it needs no setup. Port 80 and 127.0.0.1:5434 /
 6379 must be free.
 
 A real server instead copies `deploy/.env.example` to `deploy/.env`, runs
-`sh deploy/gen-secrets.sh` and starts
+`sh deploy/gen-secrets.sh`, `docker volume create dji-c2_pgdata` and starts
 `docker compose -f deploy/compose.yaml --env-file deploy/.env up -d`.
 
 Without Docker for the web, run `c2-server` with `go run ./cmd/c2-server`
@@ -71,9 +75,20 @@ Next.js forwards `/api/*` to `http://localhost:8080`.
 
 ```sh
 go test ./...                                                    # unit
-TEST_PG_DSN=postgres://c2:c2@localhost:5432/c2_test?sslmode=disable \
+TEST_PG_DSN=postgres://postgres:develop@localhost:5434/c2_test?sslmode=disable \
   go test -tags integration ./...                                # needs PostGIS
 ```
+
+The integration tests use the dev stack's PostGIS (`localhost:5434`, login
+from `deploy/.env.dev`). Create the test database once, and again if the
+`dji-c2_pgdata` volume is recreated:
+
+```sh
+docker compose -f Docker-compose.yaml exec postgres psql -U postgres -c "CREATE DATABASE c2_test"
+```
+
+In VS Code, add `"gopls": {"buildFlags": ["-tags=integration"]}` to your
+settings so the `*_integration_test.go` files are analysed.
 
 ## Configuration
 
