@@ -49,9 +49,8 @@ networks:
 
 # Fixed, committed dev values (see dev-secrets/README.md) so no setup step is
 # needed. Production keeps using ./secrets/ from gen-secrets.sh.
+# postgres_password is not here: it comes from POSTGRES_PASSWORD in .env.dev.
 secrets:
-  postgres_password:
-    file: ./dev-secrets/postgres_password
   jwt_key:
     file: ./dev-secrets/jwt_key
   bootstrap_admin_password:

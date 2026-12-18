@@ -1,7 +1,7 @@
 # Whole DJI C2 POC dev stack — web, c2-server, Postgres/PostGIS, Redis,
 # Traefik — with one command from this folder:
 #
-#   docker compose -f Docker-compose.yaml up -d --build      # then open http://localhost (admin / admin-dev-1234)
+#   docker compose -f Docker-compose.yaml up -d --build      # then open http://localhost (admin / admindev1234)
 #   docker compose -f Docker-compose.yaml logs -f c2-server  # follow the backend
 #   docker compose -f Docker-compose.yaml down               # stop (add -v to also wipe the database)
 #

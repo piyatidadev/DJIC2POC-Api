@@ -1,7 +1,7 @@
 # DJI C2 POC — one-server deployment.
 #
 #   cp deploy/.env.example deploy/.env      # server only, then edit (git-ignored)
-#   sh deploy/gen-secrets.sh                # creates deploy/secrets/*
+#   sh deploy/gen-secrets.sh                # creates deploy/secrets/* (POSTGRES_PASSWORD goes in deploy/.env)
 #   docker compose -f deploy/compose.yaml --env-file deploy/.env up -d
 #
 # Sprint 1 services: traefik, postgres (PostGIS), redis, c2-server, web.
@@ -42,15 +42,15 @@ services:
     <<: *restart
     image: postgis/postgis:16-3.5
     environment:
-      POSTGRES_DB: c2
-      POSTGRES_USER: c2
+      POSTGRES_DB: ${POSTGRES_DB:-c2}
+      POSTGRES_USER: ${POSTGRES_USER:-c2}
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
     secrets: [postgres_password]
     volumes:
       - pgdata:/var/lib/postgresql/data
     networks: [internal]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U c2 -d c2"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-c2} -d ${POSTGRES_DB:-c2}"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -78,7 +78,7 @@ services:
       C2_PUBLIC_HOST: ${C2_PUBLIC_HOST}
       C2_WORKSPACE_ID: ${C2_WORKSPACE_ID}
       LOG_LEVEL: ${LOG_LEVEL:-info}
-      PG_DSN: postgres://c2@postgres:5432/c2?sslmode=disable
+      PG_DSN: postgres://${POSTGRES_USER:-c2}@postgres:5432/${POSTGRES_DB:-c2}?sslmode=disable
       PG_PASSWORD_FILE: /run/secrets/postgres_password
       REDIS_URL: redis://redis:6379/0
       JWT_KEY_FILE: /run/secrets/jwt_key
@@ -116,8 +116,13 @@ volumes:
   pgdata: {}
 
 secrets:
+  # From POSTGRES_PASSWORD in the env file (deploy/.env, or deploy/.env.dev),
+  # for the user POSTGRES_USER of database POSTGRES_DB (both default c2).
+  # Postgres and c2-server both read these, so they always match.
+  # Postgres only applies them when the pgdata volume is first created: after
+  # that, change the password with ALTER USER ... PASSWORD '...' as well.
   postgres_password:
-    file: ./secrets/postgres_password
+    environment: POSTGRES_PASSWORD
   jwt_key:
     file: ./secrets/jwt_key
   bootstrap_admin_password:

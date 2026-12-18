@@ -19,7 +19,6 @@ gen() { # name bytes
   echo "created $f"
 }
 
-gen postgres_password 32
 gen jwt_key 48
 gen bootstrap_admin_password 18
 

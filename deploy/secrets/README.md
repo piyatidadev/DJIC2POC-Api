@@ -5,7 +5,7 @@ git-ignored. Keep backups outside the repo.
 
 | File | Used by |
 |---|---|
-| `postgres_password` | postgres, c2-server |
+| (Postgres password) | not a file: `POSTGRES_PASSWORD` in `deploy/.env` |
 | `jwt_key` | c2-server (signs access tokens; changing it logs everyone out) |
 | `bootstrap_admin_password` | c2-server, only when the users table is empty |
 

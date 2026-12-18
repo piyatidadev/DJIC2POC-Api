@@ -52,7 +52,7 @@ docker compose -f Docker-compose.yaml up -d --build
 
 (`-f` is needed on Linux; Windows and macOS also find the file without it.)
 
-Open http://localhost and log in as `admin` / `admin-dev-1234`.
+Open http://localhost and log in as `admin` / `admindev1234`.
 Stop with `docker compose -f Docker-compose.yaml down` (`down -v` also deletes the database).
 
 The dev stack uses fixed, committed values from `deploy/.env.dev` and
