@@ -1,17 +1,20 @@
 // Command c2-server is the DJI C2 POC backend: config → modules → HTTP.
-// MQTT and the other modules are added in later sprints.
+// Modules: auth, audit, fleet (with MQTT), media; the others come in later sprints.
 package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata" // MEDIA_LOCAL_TZ in the distroless image, which has no zoneinfo
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/recover"
 	"github.com/gofiber/fiber/v2/middleware/requestid"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 	"github.com/rs/zerolog"
@@ -22,10 +25,14 @@ import (
 	authrepo "gitlab.com/djic2poc/djic2poc-api/internal/auth/repository"
 	"gitlab.com/djic2poc/djic2poc-api/internal/auth/token"
 	"gitlab.com/djic2poc/djic2poc-api/internal/auth/usecase"
+	fleethandler "gitlab.com/djic2poc/djic2poc-api/internal/fleet/handler"
+	fleetrepo "gitlab.com/djic2poc/djic2poc-api/internal/fleet/repository"
+	fleetusecase "gitlab.com/djic2poc/djic2poc-api/internal/fleet/usecase"
 	"gitlab.com/djic2poc/djic2poc-api/internal/platform/config"
 	"gitlab.com/djic2poc/djic2poc-api/internal/platform/db"
 	"gitlab.com/djic2poc/djic2poc-api/internal/platform/httpx"
 	"gitlab.com/djic2poc/djic2poc-api/internal/platform/logger"
+	"gitlab.com/djic2poc/djic2poc-api/internal/platform/mqttx"
 	"gitlab.com/djic2poc/djic2poc-api/internal/platform/redisx"
 )
 
@@ -73,8 +80,10 @@ func run(cfg config.Config, log zerolog.Logger) error {
 		Users:      authrepo.NewUsers(pool),
 		Tokens:     tokens,
 		Limiter:    authrepo.NewLoginLimiter(rdb, cfg.LoginMaxFail, cfg.LoginLockout),
+		IPLimiter:  authrepo.NewIPLoginLimiter(rdb, cfg.LoginIPMaxFail, cfg.LoginIPWindow),
+		Cutoffs:    authrepo.NewSessionCutoffs(rdb, cfg.AccessTTL),
 		Audit:      auditRec,
-		Hasher:     password.Hasher{P: password.Default},
+		Hasher:     password.NewBounded(password.Hasher{P: password.Default}, cfg.LoginHashConcurrency, 5*time.Second),
 		Issuer:     issuer,
 		RefreshTTL: cfg.RefreshTTL,
 		Log:        log,
@@ -82,6 +91,9 @@ func run(cfg config.Config, log zerolog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// Every RequireAuth (any module) now also rejects tokens of users whose
+	// sessions were ended: disabled, role or password changed.
+	issuer.SetRevocationCheck(authSvc.CheckSession)
 	created, err := authSvc.EnsureBootstrapAdmin(ctx, cfg.BootstrapAdminUser, cfg.BootstrapAdminPassword)
 	if err != nil {
 		return err
@@ -89,6 +101,23 @@ func run(cfg config.Config, log zerolog.Logger) error {
 	if created {
 		log.Warn().Str("username", cfg.BootstrapAdminUser).Msg("created first admin user; change its password after login")
 	}
+	fleetSvc, mq, err := startFleet(ctx, cfg, log, pool, rdb, auditRec)
+	if err != nil {
+		return err
+	}
+	if mq != nil {
+		defer mq.Close()
+	}
+	go fleetCleanupLoop(ctx, log, fleetSvc)
+	tele, err := startTelemetry(ctx, log, pool, rdb, mq, fleetSvc)
+	if err != nil {
+		return err
+	}
+	mediaSvc, err := startMedia(ctx, cfg, log, pool, fleetSvc)
+	if err != nil {
+		return err
+	}
+
 	maintainPartitions(ctx, log, pool, cfg.TelemetryKeepDays)
 	go cleanupLoop(ctx, log, pool, tokens, cfg.TelemetryKeepDays)
 
@@ -115,6 +144,17 @@ func run(cfg config.Config, log zerolog.Logger) error {
 
 	api := app.Group("/api/v1")
 	authhandler.New(authSvc, issuer, cfg.CookieSecure).Register(api)
+	fleetHTTP := fleethandler.New(fleetSvc, issuer)
+	fleetHTTP.Register(api)
+	// Pilot 2 paths follow the DJI documentation, outside /api/v1.
+	fleetHTTP.SetPlatform(fleethandler.Platform{
+		AppID: cfg.DJIAppID, AppKey: cfg.DJIAppKey, License: cfg.DJIAppLicense,
+		PlatformName: cfg.PlatformName, WorkspaceName: cfg.WorkspaceName,
+	})
+	fleetHTTP.RegisterPilot(app.Group("/pilot-api/v1"))
+	tele.Register(api, issuer, authSvc.CheckSession)
+	// Pilot 2 media paths (/storage/api/v1, /media/api/v1) follow the DJI documentation too.
+	registerMedia(app, api, mediaSvc, issuer, fleetSvc)
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -131,6 +171,83 @@ func run(cfg config.Config, log zerolog.Logger) error {
 	sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	return app.ShutdownWithContext(sctx)
+}
+
+// startFleet connects to Mosquitto (when MQTT_URL is set), makes sure the
+// dynamic security roles exist, and starts the update_topo listener.
+func startFleet(ctx context.Context, cfg config.Config, log zerolog.Logger, pool *pgxpool.Pool,
+	rdb *redis.Client, rec audit.Recorder,
+) (*fleetusecase.Service, *mqttx.Client, error) {
+	var users fleetusecase.MQTTUsers = fleetrepo.NoBroker{}
+	var mq *mqttx.Client
+	if cfg.MQTTURL == "" {
+		log.Warn().Msg("MQTT_URL not set: remote controllers cannot be bound")
+	} else {
+		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		var err error
+		mq, err = mqttx.Connect(cctx, mqttx.Options{
+			URL: cfg.MQTTURL, Username: cfg.MQTTUsername, Password: cfg.MQTTPassword,
+			ClientID: "c2-server-" + uuid.NewString()[:8],
+		}, log)
+		if err != nil {
+			return nil, nil, err
+		}
+		ds, err := fleetrepo.NewDynSec(cctx, mq)
+		granted, connects := false, mq.Connects()
+		if err == nil {
+			granted, err = ds.EnsureSetup(cctx, cfg.MQTTUsername)
+		}
+		if err == nil && granted {
+			// First start on this broker: Mosquitto drops our connection
+			// after the role change; wait until it is back.
+			log.Info().Msg("mqtt: c2-backend role granted, waiting for reconnect")
+			err = mq.WaitReconnect(cctx, connects)
+		}
+		if err != nil {
+			mq.Close()
+			return nil, nil, fmt.Errorf("mqtt dynamic security setup: %w", err)
+		}
+		users = ds
+	}
+	svc := fleetusecase.New(fleetusecase.Deps{
+		Store:       fleetrepo.NewStore(pool),
+		MQTT:        users,
+		Limiter:     authrepo.NewLoginLimiter(rdb, cfg.BindMaxFail, cfg.BindLockout),
+		Audit:       rec,
+		Log:         log,
+		WorkspaceID: cfg.WorkspaceID,
+		APIHost:     cfg.PublicURL,
+		MQTTHost:    cfg.MQTTPublicURL,
+		CodeTTL:     cfg.EnrollmentTTL,
+		PilotTTL:    cfg.PilotTokenTTL,
+	})
+	if mq != nil {
+		if err := fleethandler.NewTopoListener(svc, mq, log).Start(ctx); err != nil {
+			mq.Close()
+			return nil, nil, err
+		}
+	}
+	return svc, mq, nil
+}
+
+// fleetCleanupLoop deletes pairing codes and Pilot sessions older than 90
+// days, daily.
+func fleetCleanupLoop(ctx context.Context, log zerolog.Logger, svc *fleetusecase.Service) {
+	t := time.NewTicker(24 * time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if n, err := svc.Cleanup(ctx); err != nil {
+				log.Warn().Err(err).Msg("fleet cleanup")
+			} else if n > 0 {
+				log.Info().Int64("deleted", n).Msg("fleet cleanup")
+			}
+		}
+	}
 }
 
 func readyz(pool *pgxpool.Pool, rdb *redis.Client) fiber.Handler {

@@ -8,22 +8,30 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// LoginLimiter counts failed logins in Redis under rl:login:{ip}:{username}.
-// After Max failures the key is held for Lockout; any success clears it.
+// LoginLimiter counts failed logins in Redis under {prefix}{key}: by default
+// rl:login:{ip}:{username}. After Max failures the key is held for Lockout;
+// Reset clears it.
 type LoginLimiter struct {
 	rdb     redis.Cmdable
+	prefix  string
 	Max     int
 	Lockout time.Duration
 }
 
 func NewLoginLimiter(rdb redis.Cmdable, maxFail int, lockout time.Duration) *LoginLimiter {
-	return &LoginLimiter{rdb: rdb, Max: maxFail, Lockout: lockout}
+	return &LoginLimiter{rdb: rdb, prefix: "rl:login:", Max: maxFail, Lockout: lockout}
 }
 
-func rlKey(k string) string { return "rl:login:" + k }
+// NewIPLoginLimiter counts failures per client IP over every username
+// (rl:login-ip:{ip}), so one address cannot spray guesses across accounts.
+func NewIPLoginLimiter(rdb redis.Cmdable, maxFail int, window time.Duration) *LoginLimiter {
+	return &LoginLimiter{rdb: rdb, prefix: "rl:login-ip:", Max: maxFail, Lockout: window}
+}
+
+func (l *LoginLimiter) rlKey(k string) string { return l.prefix + k }
 
 func (l *LoginLimiter) Locked(ctx context.Context, key string) (bool, time.Duration, error) {
-	n, err := l.rdb.Get(ctx, rlKey(key)).Int()
+	n, err := l.rdb.Get(ctx, l.rlKey(key)).Int()
 	if errors.Is(err, redis.Nil) {
 		return false, 0, nil
 	}
@@ -33,7 +41,7 @@ func (l *LoginLimiter) Locked(ctx context.Context, key string) (bool, time.Durat
 	if n < l.Max {
 		return false, 0, nil
 	}
-	ttl, err := l.rdb.TTL(ctx, rlKey(key)).Result()
+	ttl, err := l.rdb.TTL(ctx, l.rlKey(key)).Result()
 	if err != nil {
 		return false, 0, err
 	}
@@ -54,9 +62,9 @@ end
 return n`)
 
 func (l *LoginLimiter) Fail(ctx context.Context, key string) error {
-	return failScript.Run(ctx, l.rdb, []string{rlKey(key)}, l.Max, l.Lockout.Milliseconds()).Err()
+	return failScript.Run(ctx, l.rdb, []string{l.rlKey(key)}, l.Max, l.Lockout.Milliseconds()).Err()
 }
 
 func (l *LoginLimiter) Reset(ctx context.Context, key string) error {
-	return l.rdb.Del(ctx, rlKey(key)).Err()
+	return l.rdb.Del(ctx, l.rlKey(key)).Err()
 }

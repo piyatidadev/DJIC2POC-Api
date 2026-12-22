@@ -81,6 +81,29 @@ func (r *Users) Update(_ context.Context, u domain.User) (domain.User, error) {
 	return u, nil
 }
 
+func (r *Users) Modify(_ context.Context, id string,
+	fn func(cur domain.User, activeAdmins int) (domain.User, error)) (domain.User, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cur, ok := r.byID[id]
+	if !ok {
+		return domain.User{}, domain.ErrUserNotFound
+	}
+	admins := 0
+	for _, u := range r.byID {
+		if u.Role == domain.RoleAdmin && !u.Disabled {
+			admins++
+		}
+	}
+	next, err := fn(cur, admins)
+	if err != nil {
+		return domain.User{}, err
+	}
+	next.ID, next.UpdatedAt = cur.ID, time.Now()
+	r.byID[id] = next
+	return next, nil
+}
+
 func (r *Users) TouchLogin(_ context.Context, id string, at time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -99,6 +122,7 @@ func (r *Users) Count(context.Context) (int, error) {
 type Tokens struct {
 	mu   sync.Mutex
 	List []domain.RefreshToken
+	Err  error // when set, GetByHash fails with it (simulates a database error)
 }
 
 func (r *Tokens) Create(_ context.Context, t domain.RefreshToken) error {
@@ -112,6 +136,9 @@ func (r *Tokens) Create(_ context.Context, t domain.RefreshToken) error {
 func (r *Tokens) GetByHash(_ context.Context, hash []byte) (domain.RefreshToken, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.Err != nil {
+		return domain.RefreshToken{}, r.Err
+	}
 	for _, t := range r.List {
 		if bytes.Equal(t.TokenHash, hash) {
 			return t, nil
@@ -185,6 +212,25 @@ func (l *Limiter) Reset(_ context.Context, key string) error {
 	return nil
 }
 
+type Cutoffs struct {
+	mu sync.Mutex
+	At map[string]time.Time
+}
+
+func (c *Cutoffs) Set(_ context.Context, userID string, at time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.At[userID] = at
+	return nil
+}
+
+func (c *Cutoffs) Get(_ context.Context, userID string) (time.Time, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	at, ok := c.At[userID]
+	return at, ok, nil
+}
+
 type Audit struct {
 	mu      sync.Mutex
 	Entries []audit.Entry
@@ -209,13 +255,15 @@ func (a *Audit) Actions() []string {
 
 // Env bundles a Service wired to fakes and a controllable clock.
 type Env struct {
-	Svc     *usecase.Service
-	Users   *Users
-	Tokens  *Tokens
-	Limiter *Limiter
-	Audit   *Audit
-	Issuer  *token.Issuer
-	Now     time.Time
+	Svc       *usecase.Service
+	Users     *Users
+	Tokens    *Tokens
+	Limiter   *Limiter
+	IPLimiter *Limiter
+	Cutoffs   *Cutoffs
+	Audit     *Audit
+	Issuer    *token.Issuer
+	Now       time.Time
 }
 
 func (e *Env) Advance(d time.Duration) { e.Now = e.Now.Add(d) }
@@ -224,16 +272,19 @@ const TestKey = "test-key-test-key-test-key-test-key!"
 
 func NewEnv() *Env {
 	e := &Env{
-		Users:   NewUsers(),
-		Tokens:  &Tokens{},
-		Limiter: &Limiter{Max: 5, Fails: map[string]int{}},
-		Audit:   &Audit{},
-		Now:     time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC),
+		Users:     NewUsers(),
+		Tokens:    &Tokens{},
+		Limiter:   &Limiter{Max: 5, Fails: map[string]int{}},
+		IPLimiter: &Limiter{Max: 20, Fails: map[string]int{}},
+		Cutoffs:   &Cutoffs{At: map[string]time.Time{}},
+		Audit:     &Audit{},
+		Now:       time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC),
 	}
 	clock := func() time.Time { return e.Now }
 	e.Issuer = token.NewIssuer([]byte(TestKey), 15*time.Minute, clock)
 	svc, err := usecase.New(usecase.Deps{
-		Users: e.Users, Tokens: e.Tokens, Limiter: e.Limiter, Audit: e.Audit,
+		Users: e.Users, Tokens: e.Tokens, Limiter: e.Limiter, IPLimiter: e.IPLimiter,
+		Cutoffs: e.Cutoffs, Audit: e.Audit,
 		Hasher: password.Hasher{P: password.Fast}, Issuer: e.Issuer,
 		RefreshTTL: 7 * 24 * time.Hour, Log: zerolog.Nop(), Now: clock,
 	})
@@ -241,6 +292,7 @@ func NewEnv() *Env {
 		panic(err)
 	}
 	e.Svc = svc
+	e.Issuer.SetRevocationCheck(svc.CheckSession)
 	return e
 }
 

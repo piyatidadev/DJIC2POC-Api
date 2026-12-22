@@ -25,6 +25,10 @@ type UserRepo interface {
 	List(ctx context.Context) ([]domain.User, error)
 	Create(ctx context.Context, u domain.User) (domain.User, error) // ErrUsernameTaken
 	Update(ctx context.Context, u domain.User) (domain.User, error)
+	// Modify runs fn on the locked current row, with the number of active
+	// admins, in one transaction that also serialises every other Modify,
+	// and saves what fn returns. An error from fn rolls back and is returned.
+	Modify(ctx context.Context, id string, fn func(cur domain.User, activeAdmins int) (domain.User, error)) (domain.User, error)
 	TouchLogin(ctx context.Context, id string, at time.Time) error
 	Count(ctx context.Context) (int, error)
 }
@@ -45,6 +49,14 @@ type LoginLimiter interface {
 	Reset(ctx context.Context, key string) error
 }
 
+// SessionCutoffs remembers, per user, before when access tokens stop being
+// accepted. Entries only need to live as long as an access token.
+type SessionCutoffs interface {
+	Set(ctx context.Context, userID string, at time.Time) error
+	Get(ctx context.Context, userID string) (time.Time, bool, error)
+}
+
+// PasswordHasher may return domain.ErrBusy when too many hashes are running.
 type PasswordHasher interface {
 	Hash(pw string) (string, error)
 	Verify(pw, encoded string) (bool, error)
@@ -53,7 +65,9 @@ type PasswordHasher interface {
 type Deps struct {
 	Users      UserRepo
 	Tokens     TokenRepo
-	Limiter    LoginLimiter
+	Limiter    LoginLimiter   // per IP + username
+	IPLimiter  LoginLimiter   // per IP over all usernames; nil disables it
+	Cutoffs    SessionCutoffs // nil disables immediate access-token revocation
 	Audit      audit.Recorder
 	Hasher     PasswordHasher
 	Issuer     *token.Issuer
@@ -113,19 +127,33 @@ func (s *Service) Login(ctx context.Context, username, pw string, ci ClientInfo)
 	}
 	key := limiterKey(ci.IP, username)
 
+	if s.IPLimiter != nil {
+		locked, retry, err := s.IPLimiter.Locked(ctx, ci.IP)
+		if err != nil {
+			return Session{}, err
+		}
+		if locked {
+			s.record(ctx, audit.Entry{Username: username, Action: audit.ActionLoginLocked, IP: ci.IP,
+				Detail: map[string]any{"scope": "ip"}})
+			return Session{}, domain.ErrLocked(retry)
+		}
+	}
 	locked, retry, err := s.Limiter.Locked(ctx, key)
 	if err != nil {
 		return Session{}, err
 	}
 	if locked {
-		s.record(ctx, audit.Entry{Username: username, Action: audit.ActionLoginLocked, IP: ci.IP})
+		s.record(ctx, audit.Entry{Username: username, Action: audit.ActionLoginLocked, IP: ci.IP,
+			Detail: map[string]any{"scope": "user"}})
 		return Session{}, domain.ErrLocked(retry)
 	}
 
 	u, err := s.Users.GetByUsername(ctx, username)
 	switch {
 	case errors.Is(err, domain.ErrUserNotFound):
-		_, _ = s.Hasher.Verify(pw, s.dummyHash)
+		if _, err := s.Hasher.Verify(pw, s.dummyHash); errors.Is(err, domain.ErrBusy) {
+			return Session{}, err
+		}
 		return Session{}, s.loginFailed(ctx, key, username, "", "unknown_user", ci)
 	case err != nil:
 		return Session{}, err
@@ -143,6 +171,8 @@ func (s *Service) Login(ctx context.Context, username, pw string, ci ClientInfo)
 		return Session{}, s.loginFailed(ctx, key, username, u.ID, "disabled", ci)
 	}
 
+	// Only the username+IP counter is cleared: resetting the per-IP counter
+	// would let one valid account hide a spray over other usernames.
 	if err := s.Limiter.Reset(ctx, key); err != nil {
 		s.Log.Warn().Err(err).Msg("reset login limiter")
 	}
@@ -162,6 +192,11 @@ func (s *Service) Login(ctx context.Context, username, pw string, ci ClientInfo)
 func (s *Service) loginFailed(ctx context.Context, key, username, userID, reason string, ci ClientInfo) error {
 	if err := s.Limiter.Fail(ctx, key); err != nil {
 		return err
+	}
+	if s.IPLimiter != nil {
+		if err := s.IPLimiter.Fail(ctx, ci.IP); err != nil {
+			return err
+		}
 	}
 	s.record(ctx, audit.Entry{UserID: userID, Username: username, Action: audit.ActionLoginFailed,
 		Detail: map[string]any{"reason": reason}, IP: ci.IP})
@@ -248,6 +283,27 @@ func (s *Service) newSession(ctx context.Context, u domain.User, ci ClientInfo) 
 	return Session{AccessToken: access, AccessExpiresAt: accessExp, RefreshToken: raw, RefreshExpiresAt: refreshExp, User: u}, nil
 }
 
+// ---------- session check ----------
+
+// CheckSession is the issuer's revocation check (token.RevocationCheck): it
+// rejects an access token issued at or before the user's session cutoff,
+// which UpdateUser sets when it ends the user's sessions. JWT times have
+// one-second precision, so a token from the same second is rejected too; the
+// user's refresh tokens were revoked at the same moment anyway.
+func (s *Service) CheckSession(ctx context.Context, p domain.Principal) error {
+	if s.Cutoffs == nil {
+		return nil
+	}
+	at, ok, err := s.Cutoffs.Get(ctx, p.UserID)
+	if err != nil {
+		return err // fail closed: no commands on an unknown session state
+	}
+	if ok && p.IssuedAt.Unix() <= at.Unix() {
+		return domain.ErrTokenInvalid
+	}
+	return nil
+}
+
 // ---------- current user ----------
 
 // Me returns the caller's current record. A disabled or deleted user gets
@@ -300,40 +356,23 @@ func (s *Service) CreateUser(ctx context.Context, p domain.Principal, in CreateU
 	return u, nil
 }
 
+// errNoChange makes Modify roll back when the input changes nothing.
+var errNoChange = errors.New("no change")
+
 func (s *Service) UpdateUser(ctx context.Context, p domain.Principal, id string, in UpdateUserInput) (domain.User, error) {
 	if err := requireRole(p, domain.RoleAdmin); err != nil {
 		return domain.User{}, err
 	}
-	u, err := s.Users.GetByID(ctx, id)
-	if err != nil {
-		return domain.User{}, err
-	}
-	changed := map[string]any{}
-	revoke := false
-
+	// Validate and hash outside the transaction: argon2 is slow.
+	var dn, newHash string
 	if in.DisplayName != nil {
-		dn := strings.TrimSpace(*in.DisplayName)
+		dn = strings.TrimSpace(*in.DisplayName)
 		if err := validDisplayName(dn); err != nil {
 			return domain.User{}, err
 		}
-		u.DisplayName, changed["display_name"] = dn, dn
 	}
-	if in.Role != nil && *in.Role != u.Role {
-		if !in.Role.Valid() {
-			return domain.User{}, domain.ErrInvalid("role ต้องเป็น viewer, operator หรือ admin")
-		}
-		if u.ID == p.UserID {
-			return domain.User{}, domain.ErrSelfLockout
-		}
-		changed["role"] = map[string]any{"from": u.Role, "to": *in.Role}
-		u.Role, revoke = *in.Role, true
-	}
-	if in.Disabled != nil && *in.Disabled != u.Disabled {
-		if u.ID == p.UserID && *in.Disabled {
-			return domain.User{}, domain.ErrSelfLockout
-		}
-		u.Disabled, changed["disabled"] = *in.Disabled, *in.Disabled
-		revoke = revoke || *in.Disabled
+	if in.Role != nil && !in.Role.Valid() {
+		return domain.User{}, domain.ErrInvalid("role ต้องเป็น viewer, operator หรือ admin")
 	}
 	if in.Password != nil {
 		if err := validPassword(*in.Password); err != nil {
@@ -343,21 +382,63 @@ func (s *Service) UpdateUser(ctx context.Context, p domain.Principal, id string,
 		if err != nil {
 			return domain.User{}, err
 		}
-		u.PasswordHash, changed["password"], revoke = h, "changed", true
-	}
-	if len(changed) == 0 {
-		return u, nil
+		newHash = h
 	}
 
-	u, err = s.Users.Update(ctx, u)
+	var changed map[string]any
+	var revoke bool
+	var unchanged domain.User
+	u, err := s.Users.Modify(ctx, id, func(u domain.User, activeAdmins int) (domain.User, error) {
+		changed, revoke = map[string]any{}, false
+		wasActiveAdmin := u.Role == domain.RoleAdmin && !u.Disabled
+
+		if in.DisplayName != nil && dn != u.DisplayName {
+			u.DisplayName, changed["display_name"] = dn, dn
+		}
+		if in.Role != nil && *in.Role != u.Role {
+			if u.ID == p.UserID {
+				return u, domain.ErrSelfLockout
+			}
+			changed["role"] = map[string]any{"from": u.Role, "to": *in.Role}
+			u.Role, revoke = *in.Role, true
+		}
+		if in.Disabled != nil && *in.Disabled != u.Disabled {
+			if u.ID == p.UserID && *in.Disabled {
+				return u, domain.ErrSelfLockout
+			}
+			u.Disabled, changed["disabled"] = *in.Disabled, *in.Disabled
+			revoke = revoke || *in.Disabled
+		}
+		if in.Password != nil {
+			u.PasswordHash, changed["password"], revoke = newHash, "changed", true
+		}
+		if wasActiveAdmin && (u.Role != domain.RoleAdmin || u.Disabled) && activeAdmins <= 1 {
+			return u, domain.ErrLastAdmin
+		}
+		if len(changed) == 0 {
+			unchanged = u
+			return u, errNoChange
+		}
+		return u, nil
+	})
+	if errors.Is(err, errNoChange) {
+		return unchanged, nil
+	}
 	if err != nil {
 		return domain.User{}, err
 	}
-	// Role, password or disable changes end the user's refresh sessions; the
-	// current access token still lives until it expires (≤ ACCESS_TTL).
+
+	// Role, password or disable changes end the user's sessions: refresh
+	// tokens are revoked and access tokens issued until now stop working.
 	if revoke {
-		if err := s.Tokens.RevokeAllForUser(ctx, u.ID, s.Now()); err != nil {
+		now := s.Now()
+		if err := s.Tokens.RevokeAllForUser(ctx, u.ID, now); err != nil {
 			return domain.User{}, err
+		}
+		if s.Cutoffs != nil {
+			if err := s.Cutoffs.Set(ctx, u.ID, now); err != nil {
+				return domain.User{}, err
+			}
 		}
 	}
 	s.record(ctx, audit.Entry{UserID: p.UserID, Username: p.Username, Action: audit.ActionUserUpdate,

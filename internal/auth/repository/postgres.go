@@ -78,6 +78,50 @@ func (r *Users) Update(ctx context.Context, u domain.User) (domain.User, error) 
 		u.ID, u.DisplayName, u.PasswordHash, u.Role, u.Disabled))
 }
 
+// adminSetLock serialises changes that can remove an active admin, so two
+// admins demoting each other at once cannot leave the system without one.
+const adminSetLock = 0x6332_7573_6572 // "c2user"
+
+// Modify loads the user under lock inside a transaction, passes it with the
+// number of active admins to fn, and saves fn's result. An error from fn rolls
+// back and is returned as is.
+func (r *Users) Modify(ctx context.Context, id string,
+	fn func(cur domain.User, activeAdmins int) (domain.User, error)) (domain.User, error) {
+	if !validUUID(id) {
+		return domain.User{}, domain.ErrUserNotFound
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return domain.User{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, int64(adminSetLock)); err != nil {
+		return domain.User{}, err
+	}
+	cur, err := scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM users WHERE id = $1 FOR UPDATE`, id))
+	if err != nil {
+		return domain.User{}, err
+	}
+	var admins int
+	if err := tx.QueryRow(ctx,
+		`SELECT count(*) FROM users WHERE role = 'admin' AND NOT disabled`).Scan(&admins); err != nil {
+		return domain.User{}, err
+	}
+	next, err := fn(cur, admins)
+	if err != nil {
+		return domain.User{}, err
+	}
+	out, err := scanUser(tx.QueryRow(ctx,
+		`UPDATE users SET display_name = $2, password_hash = $3, role = $4, disabled = $5, updated_at = now()
+		 WHERE id = $1 RETURNING `+userCols,
+		cur.ID, next.DisplayName, next.PasswordHash, next.Role, next.Disabled))
+	if err != nil {
+		return domain.User{}, err
+	}
+	return out, tx.Commit(ctx)
+}
+
 func (r *Users) TouchLogin(ctx context.Context, id string, at time.Time) error {
 	_, err := r.pool.Exec(ctx, `UPDATE users SET last_login_at = $2 WHERE id = $1`, id, at)
 	return err

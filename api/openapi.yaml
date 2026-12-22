@@ -4,8 +4,9 @@ info:
   version: 0.1.0
   description: |
     API used by the C2 web console, under /api/v1 (ADR-5). Pilot 2 paths
-    (/pilot-api, /manage, /media, /storage) are added in later sprints and
-    follow the DJI documentation exactly.
+    live outside it: /pilot-api/v1/bind (fleet), /media/api/v1 and
+    /storage/api/v1 (media) now; /manage later, following the DJI
+    documentation exactly.
 
     Errors always have the shape `{"error":{"code":"...","message":"..."}}`.
 servers:
@@ -21,8 +22,13 @@ paths:
       description: |
         Returns an access token (15 min) and sets the httpOnly refresh cookie
         `c2_refresh` (7 days, Path=/api/v1/auth, SameSite=Strict).
-        After 5 failures from the same IP for the same username the pair is
-        locked for 15 minutes (429 with Retry-After).
+        After LOGIN_MAX_FAIL (5) failures from the same IP for the same username
+        the pair is locked for LOGIN_LOCKOUT (429 `login_locked` with
+        Retry-After). Separately, LOGIN_IP_MAX_FAIL (30) failures from one IP
+        over any usernames lock that IP for LOGIN_IP_WINDOW (15 min); a
+        successful login does not reset the per-IP counter.
+        Password hashing is bounded (LOGIN_HASH_CONCURRENCY); when the queue
+        is full the server answers 503 `server_busy` with Retry-After.
       requestBody:
         required: true
         content:
@@ -38,6 +44,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
 
   /auth/refresh:
     post:
@@ -46,10 +53,14 @@ paths:
       description: |
         The presented refresh token is revoked and a new one is set. Presenting
         a token that was already used revokes every session of that user.
-        Clients must not send two refreshes in parallel.
+        Clients must not send two refreshes in parallel, also across tabs (the
+        web console uses the Web Lock `c2-auth-refresh`).
+        The cookie is cleared only on 401; on a 5xx it is kept so a later
+        refresh can still succeed.
       responses:
         "200": { $ref: "#/components/responses/Session" }
         "401": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
 
   /auth/logout:
     post:
@@ -106,8 +117,11 @@ paths:
     patch:
       summary: Update a user (admin)
       description: |
-        Changing role or password, or disabling, revokes the user's refresh
-        tokens. An admin cannot disable or demote themself.
+        Changing role or password, or disabling, ends the user's sessions at
+        once: refresh tokens are revoked and access tokens issued before the
+        change get 401 `token_invalid` on every route. An admin cannot disable
+        or demote themself, and the last active admin cannot be disabled or
+        demoted (409 `last_admin`).
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
@@ -128,13 +142,601 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  # ---------------- fleet ----------------
+
+  /fleet/models:
+    get:
+      summary: Capability table per model (domain-type-sub_type)
+      description: The console shows or hides buttons from `features`. Any role.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Model" } }
+
+  /fleet/devices:
+    get:
+      summary: List remote controllers and aircraft (any role)
+      description: Pending devices come first (the approval queue).
+      parameters:
+        - { name: kind, in: query, schema: { $ref: "#/components/schemas/DeviceKind" } }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/DeviceStatus" } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Device" } }
+        "400": { $ref: "#/components/responses/Error" }
+
+  /fleet/devices/{sn}:
+    parameters:
+      - { name: sn, in: path, required: true, schema: { type: string, pattern: "^[A-Za-z0-9]{6,64}$" } }
+    get:
+      summary: One device (any role)
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Device" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      summary: Edit callsign, model name or capability (admin, any status)
+      requestBody:
+        content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEdit" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Device" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /fleet/devices/{sn}/links:
+    get:
+      summary: Controller–aircraft pairing history, newest first (any role)
+      parameters:
+        - { name: sn, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/GatewayLink" } }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /fleet/devices/{sn}/approve:
+    post:
+      summary: Approve a pending, rejected or suspended device (admin)
+      description: |
+        Optionally sets callsign, model name and capability in the same step.
+        Capability cannot exceed the model's `max_capability`; controllers
+        are always `view`. Re-approving a suspended controller re-enables its
+        MQTT user. An active device gives 409 `device_status_conflict`.
+      parameters:
+        - { name: sn, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEdit" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Device" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /fleet/devices/{sn}/reject:
+    post:
+      summary: Reject a pending device (admin)
+      description: A rejected controller loses its MQTT user and Pilot token; it needs a new code to ask again.
+      parameters:
+        - { name: sn, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Device" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /fleet/devices/{sn}/suspend:
+    post:
+      summary: Suspend (ระงับ) a pending or active device (admin)
+      description: A suspended controller's MQTT user is disabled, which disconnects it. Approve turns it back on.
+      parameters:
+        - { name: sn, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Device" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /fleet/enrollments:
+    get:
+      summary: Pairing codes of the last 7 days, without the code itself (admin)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: "#/components/schemas/Enrollment"
+                        - type: object
+                          properties:
+                            state: { type: string, enum: [active, used, expired] }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      summary: Create a 6-digit pairing code (admin)
+      description: |
+        The code is valid for 15 minutes, works once, and is only returned
+        here (the server keeps its SHA-256). With `auto_approve` the
+        controller and the aircraft it reports come up active (capability
+        `view`).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                auto_approve: { type: boolean, default: false }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Enrollment"
+                  - type: object
+                    required: [code]
+                    properties:
+                      code: { type: string, pattern: "^[0-9]{6}$" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /fleet/enrollments/{id}:
+    delete:
+      summary: End an unused code now (admin)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Revoked }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  # ---------------- Pilot 2 (outside /api/v1) ----------------
+
+  /pilot-api/v1/platform:
+    servers: [{ url: / }]
+    get:
+      summary: DJI app license and names for the H5 page (before bind)
+      security: []
+      description: |
+        The H5 page passes app_id/app_key/license to Pilot 2's
+        `platformVerifyLicense` and the names to `platformSetInformation`.
+        From DJI_APP_ID, DJI_APP_KEY, DJI_APP_LICENSE, C2_PLATFORM_NAME and
+        C2_WORKSPACE_NAME; `configured` is false while any DJI_APP_* is empty.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  app_id: { type: string }
+                  app_key: { type: string }
+                  license: { type: string }
+                  platform_name: { type: string }
+                  workspace_name: { type: string }
+                  configured: { type: boolean }
+  /pilot-api/v1/bind:
+    servers: [{ url: / }]
+    post:
+      summary: Bind a remote controller (called by the H5 page inside Pilot 2)
+      security: []
+      description: |
+        Consumes the pairing code, registers the controller as pending (or
+        active with an auto-approve code), and returns:
+        - `token` and `api_host` for `platformLoadComponent("api", …)`;
+          Pilot 2 then sends it as `X-Auth-Token` (24 h);
+        - `mqtt` for `platformLoadComponent("thing", …)`: a broker user
+          named after the controller SN that may only use its own topics.
+
+        Binding again replaces the token and MQTT password. 10 wrong codes
+        from one IP lock it for 15 minutes (429). A suspended controller
+        gets 403 `device_disabled`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, rc_sn]
+              properties:
+                code: { type: string, pattern: "^[0-9]{6}$" }
+                rc_sn: { type: string, description: platformGetRemoteControllerSN() }
+                aircraft_sn: { type: string, description: "platformGetAircraftSN(), optional" }
+      responses:
+        "200":
+          description: Bound
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workspace_id, token, expires_at, api_host, mqtt, device]
+                properties:
+                  workspace_id: { type: string, format: uuid }
+                  token: { type: string }
+                  expires_at: { type: string, format: date-time }
+                  api_host: { type: string, examples: ["https://c2-poc.example.local"] }
+                  mqtt:
+                    type: object
+                    properties:
+                      host: { type: string, examples: ["ssl://c2-poc.example.local:8883"] }
+                      username: { type: string }
+                      password: { type: string }
+                  device: { $ref: "#/components/schemas/Device" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { description: "mqtt_unavailable: the broker did not answer; try again with the same code", $ref: "#/components/responses/Error" }
+
+  /pilot-api/v1/session:
+    servers: [{ url: / }]
+    get:
+      summary: Check the Pilot token (X-Auth-Token)
+      security: [{ pilotToken: [] }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rc_sn: { type: string }
+                  workspace_id: { type: string, format: uuid }
+                  status: { $ref: "#/components/schemas/DeviceStatus" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /media:
+    get:
+      summary: Photos and videos, newest first (photos page grid; every role)
+      description: |
+        Keyset paging: pass `next_cursor` back as `cursor`. `thumb_url` is a
+        presigned MinIO link valid for MEDIA_URL_TTL (30 min); null until the
+        thumbnail exists (and always for videos).
+      parameters:
+        - { $ref: "#/components/parameters/MediaLens" }
+        - { $ref: "#/components/parameters/MediaAircraft" }
+        - { $ref: "#/components/parameters/MediaKind" }
+        - { $ref: "#/components/parameters/MediaFrom" }
+        - { $ref: "#/components/parameters/MediaTo" }
+        - { $ref: "#/components/parameters/MediaBBox" }
+        - { name: has_location, in: query, schema: { type: boolean } }
+        - { name: flight_id, in: query, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 60 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: One page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/MediaFile" } }
+                  next_cursor: { type: [string, "null"] }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /media/points:
+    get:
+      summary: Map pins for a filter (files with a shoot position, newest 5,000)
+      parameters:
+        - { $ref: "#/components/parameters/MediaLens" }
+        - { $ref: "#/components/parameters/MediaAircraft" }
+        - { $ref: "#/components/parameters/MediaKind" }
+        - { $ref: "#/components/parameters/MediaFrom" }
+        - { $ref: "#/components/parameters/MediaTo" }
+        - { $ref: "#/components/parameters/MediaBBox" }
+      responses:
+        "200":
+          description: Pins
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        lat: { type: number }
+                        lng: { type: number }
+                        lens: { $ref: "#/components/schemas/MediaLensOrNull" }
+                        kind: { type: string, enum: [photo, video] }
+                        aircraft_sn: { type: [string, "null"] }
+                        taken_at: { type: string, format: date-time }
+                  truncated: { type: boolean }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /media/facets:
+    get:
+      summary: Values for the filter bar (drones and lenses with counts)
+      responses:
+        "200":
+          description: Facets
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: { type: integer }
+                  oldest: { type: [string, "null"], format: date-time }
+                  newest: { type: [string, "null"], format: date-time }
+                  aircraft:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        sn: { type: string }
+                        callsign: { type: [string, "null"] }
+                        model_name: { type: [string, "null"] }
+                        count: { type: integer }
+                  lenses:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        lens: { $ref: "#/components/schemas/MediaLensOrNull" }
+                        count: { type: integer }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /media/{id}:
+    get:
+      summary: One file with links to the original
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: File; `url` opens it, `download_url` downloads it (presigned, 30 min)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/MediaFile" }
+                  - type: object
+                    properties:
+                      url: { type: string }
+                      download_url: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  # ---- Pilot 2 media (DJI Cloud API paths; answers use DJI's
+  # {"code":0,"message":"success","data":{...}} envelope) ----
+  /storage/api/v1/workspaces/{workspace_id}/sts:
+    servers: [{ url: / }]
+    post:
+      summary: Temporary MinIO keys for uploading (approved controllers only)
+      description: |
+        The keys (MEDIA_STS_TTL) may only write under
+        `c2-media/ws/{workspace_id}/{rc_sn}/`. `endpoint` is MINIO_PUBLIC_URL.
+      security: [{ pilotToken: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
+      responses:
+        "200":
+          description: "data: bucket, credentials{access_key_id, access_key_secret, expire, security_token}, endpoint, object_key_prefix, provider (minio), region"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { description: "workspace_mismatch or device_not_active", $ref: "#/components/responses/Error" }
+        "503": { description: storage_unavailable, $ref: "#/components/responses/Error" }
+
+  /media/api/v1/workspaces/{workspace_id}/fast-upload:
+    servers: [{ url: / }]
+    post:
+      summary: Is this file already stored? code 0 = yes (Pilot skips it), 1 = no
+      security: [{ pilotToken: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { fingerprint: { type: string } } }
+      responses:
+        "200": { description: DJI envelope }
+
+  /media/api/v1/workspaces/{workspace_id}/files/tiny-fingerprints:
+    servers: [{ url: / }]
+    post:
+      summary: Which of these tiny fingerprints are already stored
+      security: [{ pilotToken: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: { tiny_fingerprints: { type: array, maxItems: 1000, items: { type: string } } }
+      responses:
+        "200": { description: "DJI envelope, data: {tiny_fingerprints: [...]}" }
+
+  /media/api/v1/workspaces/{workspace_id}/upload-callback:
+    servers: [{ url: / }]
+    post:
+      summary: Pilot reports an uploaded file
+      description: |
+        The object must exist under the controller's own prefix and `ext.sn`
+        (aircraft) must be an approved device. Reporting the same fingerprint
+        again returns the stored row. Numbers may be JSON numbers or strings;
+        `sub_file_type` may be 0/1 or NORMAL/PANORAMA; `metadata.created_time`
+        without a zone is read in MEDIA_LOCAL_TZ.
+      security: [{ pilotToken: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [object_key, name, fingerprint]
+              properties:
+                object_key: { type: string }
+                name: { type: string }
+                path: { type: string }
+                fingerprint: { type: string }
+                sub_file_type: {}
+                ext:
+                  type: object
+                  properties:
+                    sn: { type: string }
+                    flight_id: { type: string }
+                    drone_model_key: { type: string }
+                    payload_model_key: { type: string }
+                    is_original: { type: boolean }
+                    tinny_fingerprint: { type: string }
+                metadata:
+                  type: object
+                  properties:
+                    absolute_altitude: {}
+                    relative_altitude: {}
+                    gimbal_yaw_degree: {}
+                    created_time: { type: string }
+                    shoot_position: { type: object, properties: { lat: {}, lng: {} } }
+      responses:
+        "200": { description: "DJI envelope, data: {object_key, id}" }
+        "400": { description: "invalid_input or object_missing", $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /ws/ticket:
+    post:
+      summary: One-time ticket for the live WebSocket (any role)
+      description: |
+        Browsers cannot send an Authorization header when opening a
+        WebSocket, and the access token must not go in a URL, so the page
+        trades it for a ticket valid 30 s, usable once (Redis ws:ticket:…).
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ticket: { type: string }
+                  expires_in: { type: integer, description: seconds }
+        "401": { $ref: "#/components/responses/Error" }
+  /ws:
+    get:
+      summary: Live status WebSocket
+      security: []
+      parameters:
+        - { name: ticket, in: query, required: true, schema: { type: string } }
+      description: |
+        Server → browser JSON text messages:
+        - `{"type":"snapshot","items":[Live…]}` first, every approved device
+          heard from in the last 60 s;
+        - `{"type":"live","sn":"…","data":Live}` at most 5 times a second per
+          device;
+        - `{"type":"offline","sn":"…"}` after 30 s without osd.
+
+        Ping every 25 s. Close codes: 4401 the user's session ended (refresh
+        the token, get a new ticket); 4408 the browser fell behind
+        (reconnect for a new snapshot). Only devices the fleet has approved
+        are ever sent.
+      responses:
+        "101": { description: Switching protocols }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /telemetry/latest:
+    get:
+      summary: Latest status of every live device (the WebSocket snapshot)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Live" } }
+        "401": { $ref: "#/components/responses/Error" }
 
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT }
     refreshCookie: { type: apiKey, in: cookie, name: c2_refresh }
+    pilotToken: { type: apiKey, in: header, name: X-Auth-Token }
 
   schemas:
+    Live:
+      type: object
+      description: Latest status of a device (Redis latest:{sn}); optional fields are omitted until reported
+      required: [sn, kind, gateway_sn, ts, online, airborne]
+      properties:
+        sn: { type: string }
+        kind: { $ref: "#/components/schemas/DeviceKind" }
+        gateway_sn: { type: string, description: controller that relayed it }
+        ts: { type: string, format: date-time, description: server receive time }
+        online: { type: boolean }
+        lat: { type: number }
+        lng: { type: number }
+        height: { type: number, description: ellipsoid height (m) }
+        elevation: { type: number, description: height above takeoff (m) }
+        h_speed: { type: number, description: m/s }
+        v_speed: { type: number, description: m/s }
+        heading: { type: number, description: "degrees, 0 = north" }
+        battery: { type: integer, description: percent }
+        mode_code: { type: integer, description: DJI aircraft mode_code }
+        gps_count: { type: integer }
+        home_distance: { type: number, description: m }
+        airborne: { type: boolean }
+        flight_id: { type: string, format: uuid, description: open flight, while airborne }
+    MediaLensOrNull:
+      type: [string, "null"]
+      enum: [wide, zoom, ir, visible, sr, null]
+      description: From the DJI file name suffix _W _Z _T _V _S; null when unknown
+    MediaFile:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        kind: { type: string, enum: [photo, video] }
+        lens: { $ref: "#/components/schemas/MediaLensOrNull" }
+        aircraft_sn: { type: [string, "null"] }
+        aircraft_callsign: { type: [string, "null"] }
+        aircraft_model: { type: [string, "null"] }
+        rc_sn: { type: [string, "null"] }
+        flight_id: { type: [string, "null"] }
+        drone_model_key: { type: [string, "null"] }
+        payload_model_key: { type: [string, "null"] }
+        sub_file_type: { type: [integer, "null"], description: "0 normal, 1 panorama" }
+        is_original: { type: boolean }
+        lat: { type: [number, "null"] }
+        lng: { type: [number, "null"] }
+        absolute_alt: { type: [number, "null"] }
+        relative_alt: { type: [number, "null"] }
+        gimbal_yaw: { type: [number, "null"] }
+        created_time: { type: [string, "null"], format: date-time }
+        taken_at: { type: string, format: date-time, description: created_time, or uploaded_at when unknown }
+        uploaded_at: { type: string, format: date-time }
+        size_bytes: { type: [integer, "null"] }
+        thumb_url: { type: [string, "null"] }
     Role:
       type: string
       enum: [viewer, operator, admin]
@@ -150,6 +752,80 @@ components:
         last_login_at: { type: [string, "null"], format: date-time }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    DeviceKind:
+      type: string
+      enum: [aircraft, rc]
+    DeviceStatus:
+      type: string
+      enum: [pending, active, rejected, disabled]
+    Capability:
+      type: string
+      enum: [view, payload, fly]
+      description: view = status + live video; payload = also camera/gimbal; fly = also click-to-fly
+    Model:
+      type: object
+      properties:
+        key: { type: string, examples: ["0-99-1"] }
+        kind: { $ref: "#/components/schemas/DeviceKind" }
+        name: { type: string, examples: ["Matrice 4T"] }
+        max_capability: { $ref: "#/components/schemas/Capability" }
+        known: { type: boolean, description: false for a model not in the table (view only) }
+        features:
+          type: object
+          properties:
+            live_video: { type: boolean }
+            camera_control: { type: boolean }
+            thermal: { type: boolean }
+            zoom: { type: boolean }
+            fly_to: { type: boolean }
+    Device:
+      type: object
+      properties:
+        sn: { type: string }
+        workspace_id: { type: string, format: uuid }
+        kind: { $ref: "#/components/schemas/DeviceKind" }
+        domain: { type: integer }
+        type: { type: integer }
+        sub_type: { type: integer }
+        model_name: { type: [string, "null"] }
+        callsign: { type: [string, "null"], maxLength: 32 }
+        status: { $ref: "#/components/schemas/DeviceStatus" }
+        capability: { $ref: "#/components/schemas/Capability" }
+        firmware: { type: [string, "null"] }
+        thing_version: { type: [string, "null"] }
+        last_seen_at: { type: [string, "null"], format: date-time }
+        approved_by: { type: [string, "null"], format: uuid }
+        approved_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        linked_sn: { type: [string, "null"], description: "the aircraft of a controller, or the controller of an aircraft, right now" }
+        model: { $ref: "#/components/schemas/Model" }
+    DeviceEdit:
+      type: object
+      description: Missing fields are left as they are; an empty string clears callsign or model_name.
+      properties:
+        callsign: { type: string, maxLength: 32 }
+        model_name: { type: string, maxLength: 64 }
+        capability: { $ref: "#/components/schemas/Capability" }
+    GatewayLink:
+      type: object
+      properties:
+        id: { type: integer }
+        rc_sn: { type: string }
+        aircraft_sn: { type: string }
+        linked_at: { type: string, format: date-time }
+        unlinked_at: { type: [string, "null"], format: date-time }
+    Enrollment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        workspace_id: { type: string, format: uuid }
+        auto_approve: { type: boolean }
+        created_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        used_at: { type: [string, "null"], format: date-time }
+        used_by_rc_sn: { type: [string, "null"] }
     Error:
       type: object
       required: [error]
@@ -158,8 +834,17 @@ components:
           type: object
           required: [code, message]
           properties:
-            code: { type: string, examples: [invalid_credentials, login_locked, token_invalid, forbidden] }
+            code: { type: string, examples: [invalid_credentials, login_locked, server_busy, token_invalid, forbidden, last_admin] }
             message: { type: string }
+
+  parameters:
+    WorkspaceID: { name: workspace_id, in: path, required: true, schema: { type: string, format: uuid } }
+    MediaLens: { name: lens, in: query, description: "comma list: wide,zoom,ir,visible,sr", schema: { type: string } }
+    MediaAircraft: { name: aircraft_sn, in: query, description: comma list of aircraft SNs, schema: { type: string } }
+    MediaKind: { name: kind, in: query, schema: { type: string, enum: [photo, video] } }
+    MediaFrom: { name: from, in: query, description: "taken_at >= from (RFC 3339)", schema: { type: string, format: date-time } }
+    MediaTo: { name: to, in: query, description: "taken_at < to (RFC 3339)", schema: { type: string, format: date-time } }
+    MediaBBox: { name: bbox, in: query, description: "minLng,minLat,maxLng,maxLat (WGS84)", schema: { type: string } }
 
   responses:
     Session:

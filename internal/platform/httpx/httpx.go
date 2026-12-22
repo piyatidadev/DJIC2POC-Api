@@ -33,6 +33,8 @@ func status(k apperr.Kind) int {
 		return fiber.StatusConflict
 	case apperr.TooMany:
 		return fiber.StatusTooManyRequests
+	case apperr.Unavailable:
+		return fiber.StatusServiceUnavailable
 	default:
 		return fiber.StatusInternalServerError
 	}

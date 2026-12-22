@@ -2,7 +2,7 @@
 http:
   routers:
     api:
-      rule: "PathPrefix(`/api/`) || Path(`/healthz`) || Path(`/readyz`)"
+      rule: "PathPrefix(`/api/`) || PathPrefix(`/pilot-api/`) || PathPrefix(`/storage/api/`) || PathPrefix(`/media/api/`) || Path(`/healthz`) || Path(`/readyz`)"
       entryPoints: [web]
       service: c2-server
       priority: 100
@@ -12,6 +12,14 @@ http:
       service: web
       priority: 1
 
+    # MinIO S3 on its own port: Pilot 2 uploads with STS keys, browsers open
+    # presigned photo links (signed for this host:port, so the Host header
+    # must reach MinIO unchanged).
+    s3:
+      rule: "PathPrefix(`/`)"
+      entryPoints: [s3]
+      service: minio
+
   services:
     c2-server:
       loadBalancer:
@@ -19,3 +27,18 @@ http:
     web:
       loadBalancer:
         servers: [{ url: "http://web:3000" }]
+    minio:
+      loadBalancer:
+        servers: [{ url: "http://minio:9000" }]
+
+# Plain MQTT on :1883 for a remote controller on the dev LAN.
+tcp:
+  routers:
+    mqtt:
+      rule: "HostSNI(`*`)"
+      entryPoints: [mqtt]
+      service: mosquitto
+  services:
+    mosquitto:
+      loadBalancer:
+        servers: [{ address: "mosquitto:1883" }]

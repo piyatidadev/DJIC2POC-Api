@@ -17,6 +17,7 @@ const (
 	NotFound
 	Conflict
 	TooMany
+	Unavailable
 )
 
 type Error struct {

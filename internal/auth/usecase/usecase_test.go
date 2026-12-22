@@ -303,3 +303,117 @@ func TestBootstrapAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestIPLimiterStopsSprayAcrossUsernames(t *testing.T) {
+	e := authtest.NewEnv() // IPLimiter.Max = 20
+	e.AddUser("viewer.demo", domain.RoleViewer, pw)
+	e.AddUser("operator.demo", domain.RoleOperator, pw)
+
+	// A correct login in the middle must not reset the per-IP counter.
+	for i := 0; i < 10; i++ {
+		_, _ = e.Svc.Login(ctx, "user"+string(rune('a'+i)), "guess-guess-guess", ci)
+	}
+	if _, err := e.Svc.Login(ctx, "operator.demo", pw, ci); err != nil {
+		t.Fatalf("login mid-spray: %v", err)
+	}
+	for i := 0; i < 10; i++ {
+		_, _ = e.Svc.Login(ctx, "other"+string(rune('a'+i)), "guess-guess-guess", ci)
+	}
+	_, err := e.Svc.Login(ctx, "viewer.demo", pw, ci)
+	if ae, ok := apperr.As(err); !ok || ae.Code != "login_locked" {
+		t.Fatalf("err = %v, want login_locked for the IP", err)
+	}
+	if _, err := e.Svc.Login(ctx, "viewer.demo", pw, usecase.ClientInfo{IP: "10.0.0.9"}); err != nil {
+		t.Fatalf("other ip: %v", err)
+	}
+}
+
+func TestLastActiveAdminIsKept(t *testing.T) {
+	e := authtest.NewEnv()
+	a := e.AddUser("admin.a", domain.RoleAdmin, pw)
+	b := e.AddUser("admin.b", domain.RoleAdmin, pw)
+
+	// a is disabled by someone else while a's access token is still valid.
+	a.Disabled = true
+	_, _ = e.Users.Update(ctx, a)
+
+	viewer, yes := domain.RoleViewer, true
+	if _, err := e.Svc.UpdateUser(ctx, adminOf(a), b.ID, usecase.UpdateUserInput{Role: &viewer}); !errors.Is(err, domain.ErrLastAdmin) {
+		t.Fatalf("demote last admin: %v", err)
+	}
+	if _, err := e.Svc.UpdateUser(ctx, adminOf(a), b.ID, usecase.UpdateUserInput{Disabled: &yes}); !errors.Is(err, domain.ErrLastAdmin) {
+		t.Fatalf("disable last admin: %v", err)
+	}
+	got, _ := e.Users.GetByID(ctx, b.ID)
+	if got.Role != domain.RoleAdmin || got.Disabled {
+		t.Fatalf("b changed: %+v", got)
+	}
+	// Other changes to the last admin still work.
+	dn := "หัวหน้า"
+	if u, err := e.Svc.UpdateUser(ctx, adminOf(a), b.ID, usecase.UpdateUserInput{DisplayName: &dn}); err != nil || u.DisplayName != dn {
+		t.Fatalf("rename: %+v %v", u, err)
+	}
+}
+
+func TestSessionEndCutsAccessTokens(t *testing.T) {
+	e := authtest.NewEnv()
+	p := adminOf(e.AddUser("admin.demo", domain.RoleAdmin, pw))
+	op := e.AddUser("operator.demo", domain.RoleOperator, pw)
+	s, _ := e.Svc.Login(ctx, "operator.demo", pw, ci)
+
+	e.Advance(2 * time.Minute)
+	if _, err := e.Issuer.Verify(ctx, s.AccessToken); err != nil {
+		t.Fatalf("before change: %v", err)
+	}
+	yes := true
+	if _, err := e.Svc.UpdateUser(ctx, p, op.ID, usecase.UpdateUserInput{Disabled: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Issuer.Verify(ctx, s.AccessToken); !errors.Is(err, domain.ErrTokenInvalid) {
+		t.Fatalf("after disable: %v, want token_invalid", err)
+	}
+
+	// Re-enabled: a new login gets a working token again.
+	no := false
+	_, _ = e.Svc.UpdateUser(ctx, p, op.ID, usecase.UpdateUserInput{Disabled: &no})
+	e.Advance(time.Second)
+	s2, err := e.Svc.Login(ctx, "operator.demo", pw, ci)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Issuer.Verify(ctx, s2.AccessToken); err != nil {
+		t.Fatalf("new token: %v", err)
+	}
+
+	// A display-name change does not end sessions.
+	dn := "นักบิน"
+	_, _ = e.Svc.UpdateUser(ctx, p, op.ID, usecase.UpdateUserInput{DisplayName: &dn})
+	e.Advance(time.Second)
+	if _, err := e.Issuer.Verify(ctx, s2.AccessToken); err != nil {
+		t.Fatalf("after rename: %v", err)
+	}
+}
+
+type busyHasher struct{ usecase.PasswordHasher }
+
+func (busyHasher) Verify(string, string) (bool, error) { return false, domain.ErrBusy }
+
+func TestBusyHasherIsNotAFailedLogin(t *testing.T) {
+	e := authtest.NewEnv()
+	svc, err := usecase.New(usecase.Deps{
+		Users: e.Users, Tokens: e.Tokens, Limiter: e.Limiter, IPLimiter: e.IPLimiter,
+		Hasher: busyHasher{e.Svc.Hasher}, Issuer: e.Issuer, RefreshTTL: time.Hour, Now: func() time.Time { return e.Now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.AddUser("viewer.demo", domain.RoleViewer, pw)
+	for _, name := range []string{"viewer.demo", "nobody"} {
+		if _, err := svc.Login(ctx, name, pw, ci); !errors.Is(err, domain.ErrBusy) {
+			t.Errorf("%s: err = %v, want server_busy", name, err)
+		}
+	}
+	if len(e.Limiter.Fails) != 0 || len(e.IPLimiter.Fails) != 0 {
+		t.Fatalf("busy counted as failure: %v %v", e.Limiter.Fails, e.IPLimiter.Fails)
+	}
+}

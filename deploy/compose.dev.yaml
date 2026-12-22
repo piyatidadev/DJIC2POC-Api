@@ -12,10 +12,14 @@ services:
       - --providers.file.directory=/etc/traefik/dynamic
       - --providers.file.watch=true
       - --entrypoints.web.address=:80
+      - --entrypoints.mqtt.address=:1883
+      - --entrypoints.s3.address=:9000
       - --accesslog=true
       - --log.level=INFO
     ports: !override
       - "80:80"
+      - "1883:1883"   # plain MQTT for a remote controller on the same LAN
+      - "9000:9000"   # MinIO S3 (plain HTTP): Pilot 2 uploads, photo links
     volumes: !override
       - ./traefik/dynamic-dev:/etc/traefik/dynamic:ro
 
@@ -27,6 +31,12 @@ services:
     networks: [internal, devhost]
     ports: ["127.0.0.1:6379:6379"]
 
+  minio:
+    environment:
+      MINIO_BROWSER: "on"   # console on http://localhost:9001 (user c2root)
+    networks: [edge, internal, devhost]
+    ports: ["127.0.0.1:9001:9001"]
+
   c2-server:
     build:
       context: ..
@@ -36,6 +46,9 @@ services:
       C2_ENV: dev
       COOKIE_SECURE: "false"
       LOG_LEVEL: debug
+      # S3 URL for Pilot 2 uploads and photo links. For a real controller on
+      # the LAN set MINIO_PUBLIC_URL=http://<this PC's LAN IP>:9000 in .env.dev.
+      MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:-http://localhost:9000}
 
   web:
     build:
@@ -55,3 +68,9 @@ secrets:
     file: ./dev-secrets/jwt_key
   bootstrap_admin_password:
     file: ./dev-secrets/bootstrap_admin_password
+  mqtt_admin_password:
+    file: ./dev-secrets/mqtt_admin_password
+  minio_root_password:
+    file: ./dev-secrets/minio_root_password
+  minio_c2_password:
+    file: ./dev-secrets/minio_c2_password

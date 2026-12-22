@@ -10,6 +10,7 @@ import (
 	"gitlab.com/djic2poc/djic2poc-api/internal/auth/middleware"
 	"gitlab.com/djic2poc/djic2poc-api/internal/auth/token"
 	"gitlab.com/djic2poc/djic2poc-api/internal/auth/usecase"
+	"gitlab.com/djic2poc/djic2poc-api/internal/platform/apperr"
 )
 
 // RefreshCookie is httpOnly and scoped to the auth path, so it is only sent
@@ -35,8 +36,10 @@ func (h *Handler) Register(r fiber.Router) {
 	r.Post("/auth/refresh", h.refresh)
 	r.Post("/auth/logout", h.logout)
 
-	authed := r.Group("", middleware.RequireAuth(h.issuer))
-	authed.Get("/me", h.me)
+	// Not r.Group("", RequireAuth): a prefix-less group's middleware would
+	// also run for every /api/v1 route registered after it by other modules,
+	// such as the WebSocket that authenticates with a ticket instead.
+	r.Get("/me", middleware.RequireAuth(h.issuer), h.me)
 
 	admin := r.Group("/users", middleware.RequireAuth(h.issuer), middleware.RequireRole(domain.RoleAdmin))
 	admin.Get("", h.listUsers)
@@ -74,7 +77,11 @@ func (h *Handler) login(c *fiber.Ctx) error {
 func (h *Handler) refresh(c *fiber.Ctx) error {
 	s, err := h.svc.Refresh(c.UserContext(), c.Cookies(RefreshCookie), clientInfo(c))
 	if err != nil {
-		h.clearCookie(c)
+		// Drop the cookie only when the token itself is bad. On a 5xx (e.g.
+		// the database blipped) keep it so the next refresh can still work.
+		if ae, ok := apperr.As(err); ok && ae.Kind == apperr.Unauthorized {
+			h.clearCookie(c)
+		}
 		return err
 	}
 	return h.writeSession(c, s)

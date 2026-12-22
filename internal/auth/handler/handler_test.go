@@ -1,12 +1,15 @@
 package handler_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog"
@@ -201,5 +204,62 @@ func TestUserRoutesNeedAdmin(t *testing.T) {
 	list := decode[struct{ Items []domain.User }](t, res)
 	if len(list.Items) != 4 {
 		t.Fatalf("users = %d", len(list.Items))
+	}
+}
+
+func TestRefreshKeepsCookieOnServerError(t *testing.T) {
+	e := authtest.NewEnv()
+	e.AddUser("viewer.demo", domain.RoleViewer, pw)
+	app := newApp(e)
+	_, c := login(t, app, "viewer.demo")
+
+	e.Tokens.Err = errors.New("db down")
+	res := do(t, app, "POST", "/api/v1/auth/refresh", "", "", c)
+	if res.StatusCode != 500 {
+		t.Fatalf("status %d, want 500", res.StatusCode)
+	}
+	if refreshCookie(res) != nil {
+		t.Fatal("a 500 must not clear the refresh cookie")
+	}
+	e.Tokens.Err = nil
+	if res := do(t, app, "POST", "/api/v1/auth/refresh", "", "", c); res.StatusCode != 200 {
+		t.Fatalf("refresh after recovery: %d", res.StatusCode)
+	}
+}
+
+func TestDemotedUsersAccessTokenStopsAtOnce(t *testing.T) {
+	e := authtest.NewEnv()
+	op := e.AddUser("operator.demo", domain.RoleOperator, pw)
+	e.AddUser("admin.demo", domain.RoleAdmin, pw)
+	app := newApp(e)
+	so, _ := login(t, app, "operator.demo")
+	sa, _ := login(t, app, "admin.demo")
+	e.Advance(time.Minute)
+
+	if res := do(t, app, "PATCH", "/api/v1/users/"+op.ID, `{"role":"viewer"}`, sa.AccessToken); res.StatusCode != 200 {
+		t.Fatalf("demote: %d", res.StatusCode)
+	}
+	res := do(t, app, "GET", "/api/v1/me", "", so.AccessToken)
+	if res.StatusCode != 401 || decode[apiErr](t, res).Error.Code != "token_invalid" {
+		t.Fatalf("old token after demote: %d", res.StatusCode)
+	}
+	// The admin's own token is unaffected.
+	if res := do(t, app, "GET", "/api/v1/me", "", sa.AccessToken); res.StatusCode != 200 {
+		t.Fatalf("admin me: %d", res.StatusCode)
+	}
+}
+
+func TestLastAdminConflict(t *testing.T) {
+	e := authtest.NewEnv()
+	a := e.AddUser("admin.a", domain.RoleAdmin, pw)
+	b := e.AddUser("admin.b", domain.RoleAdmin, pw)
+	app := newApp(e)
+	sa, _ := login(t, app, "admin.a")
+	a.Disabled = true
+	_, _ = e.Users.Update(context.Background(), a)
+
+	res := do(t, app, "PATCH", "/api/v1/users/"+b.ID, `{"disabled":true}`, sa.AccessToken)
+	if res.StatusCode != 409 || decode[apiErr](t, res).Error.Code != "last_admin" {
+		t.Fatalf("status %d", res.StatusCode)
 	}
 }

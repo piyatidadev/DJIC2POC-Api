@@ -5,8 +5,8 @@
 #   docker volume create dji-c2_pgdata      # once: the database volume (external)
 #   docker compose -f deploy/compose.yaml --env-file deploy/.env up -d
 #
-# Sprint 1 services: traefik, postgres (PostGIS), redis, c2-server, web.
-# Mosquitto, MinIO, SRS and coturn join in sprints 1–2 as their modules land.
+# Services: traefik, postgres (PostGIS), redis, mosquitto, minio (+ minio-init),
+# c2-server, web. SRS and coturn join as their modules land.
 
 name: dji-c2
 
@@ -27,6 +27,8 @@ services:
       - --providers.file.watch=true
       - --entrypoints.web.address=:80
       - --entrypoints.websecure.address=:443
+      - --entrypoints.mqtts.address=:8883
+      - --entrypoints.s3.address=:9000
       - --entrypoints.web.http.redirections.entrypoint.to=websecure
       - --entrypoints.web.http.redirections.entrypoint.scheme=https
       - --accesslog=true
@@ -34,6 +36,8 @@ services:
     ports:
       - "80:80"
       - "443:443"
+      - "8883:8883"   # MQTT over TLS for the remote controllers (Pilot 2)
+      - "9000:9000"   # MinIO S3 over TLS: Pilot 2 uploads, browsers load photos (presigned)
     volumes:
       - ./traefik/dynamic:/etc/traefik/dynamic:ro
       - ./traefik/certs:/certs:ro
@@ -41,6 +45,8 @@ services:
     depends_on:
       c2-server: { condition: service_started }
       web: { condition: service_started }
+      mosquitto: { condition: service_started }
+      minio: { condition: service_started }
     deploy:
       resources: { limits: { cpus: "0.5", memory: 256M } }
 
@@ -76,6 +82,71 @@ services:
     deploy:
       resources: { limits: { cpus: "0.25", memory: 512M } }
 
+  # MQTT broker for Pilot 2. Remote controllers connect through Traefik
+  # (:8883, TLS); c2-server connects directly on the internal network.
+  # Users and ACLs: dynamic security plugin, managed by c2-server.
+  mosquitto:
+    <<: *restart
+    image: eclipse-mosquitto:2.1.4-alpine
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mqttdata:/mosquitto/data
+    secrets: [mqtt_admin_password]
+    networks: [edge, internal]
+    deploy:
+      resources: { limits: { cpus: "0.5", memory: 256M } }
+
+  # Photos and videos from Pilot 2 (doc: รูปถ่าย). Pilot uploads straight to
+  # MinIO with STS keys from c2-server; browsers open presigned links.
+  # Both go through Traefik :9000 (TLS). MinIO removed its images from
+  # Docker Hub in 2026; quay.io keeps the last community release.
+  minio:
+    <<: *restart
+    image: ${MINIO_IMAGE:-quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z}
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: c2root
+      MINIO_ROOT_PASSWORD_FILE: minio_root_password   # Docker secret name
+      MINIO_BROWSER: "off"
+    secrets: [minio_root_password]
+    volumes:
+      - miniodata:/data
+    networks: [edge, internal]
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    deploy:
+      resources: { limits: { cpus: "1", memory: 1G } }
+
+  # One-shot: buckets and c2-server's own MinIO user (never root), whose
+  # policy allows only the two buckets. Safe to run again.
+  minio-init:
+    image: ${MINIO_MC_IMAGE:-quay.io/minio/mc:RELEASE.2025-08-13T08-35-41Z}
+    restart: "no"
+    depends_on:
+      minio: { condition: service_healthy }
+    secrets: [minio_root_password, minio_c2_password]
+    networks: [internal]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        mc alias set c2 http://minio:9000 c2root "$$(cat /run/secrets/minio_root_password)" >/dev/null
+        mc mb --ignore-existing c2/c2-media c2/c2-thumbs
+        cat > /tmp/c2-server.json <<'JSON'
+        {"Version": "2012-10-17", "Statement": [
+          {"Effect": "Allow", "Action": ["s3:GetBucketLocation", "s3:ListBucket"],
+           "Resource": ["arn:aws:s3:::c2-media", "arn:aws:s3:::c2-thumbs"]},
+          {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject",
+             "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
+           "Resource": ["arn:aws:s3:::c2-media/*", "arn:aws:s3:::c2-thumbs/*"]}]}
+        JSON
+        mc admin policy create c2 c2-server /tmp/c2-server.json
+        mc admin user add c2 c2-server "$$(cat /run/secrets/minio_c2_password)"
+        mc admin policy attach c2 c2-server --user c2-server 2>/dev/null || true
+        echo "minio-init: buckets and user c2-server ready"
+
   c2-server:
     <<: *restart
     image: ${C2_SERVER_IMAGE:-registry.gitlab.com/djic2poc/djic2poc-api/c2-server}:${C2_SERVER_TAG:-latest}
@@ -92,11 +163,33 @@ services:
       TRUSTED_PROXIES: 172.16.0.0/12,10.0.0.0/8,192.168.0.0/16
       BOOTSTRAP_ADMIN_USER: ${BOOTSTRAP_ADMIN_USER:-admin}
       BOOTSTRAP_ADMIN_PASSWORD_FILE: /run/secrets/bootstrap_admin_password
-    secrets: [postgres_password, jwt_key, bootstrap_admin_password]
+      MQTT_URL: tcp://mosquitto:1883
+      MQTT_USERNAME: admin
+      MQTT_PASSWORD_FILE: /run/secrets/mqtt_admin_password
+      # Given to Pilot 2 at bind; empty = ssl://C2_PUBLIC_HOST:8883 and
+      # https://C2_PUBLIC_HOST.
+      MQTT_PUBLIC_URL: ${MQTT_PUBLIC_URL:-}
+      C2_PUBLIC_URL: ${C2_PUBLIC_URL:-}
+      # Pilot 2 H5 page (/pilot): the DJI developer app from developer.dji.com.
+      # The page hands these to Pilot 2's platformVerifyLicense, so they reach
+      # the controller anyway; empty = the page says the server is not set up.
+      DJI_APP_ID: ${DJI_APP_ID:-}
+      DJI_APP_KEY: ${DJI_APP_KEY:-}
+      DJI_APP_LICENSE: ${DJI_APP_LICENSE:-}
+      MINIO_URL: http://minio:9000
+      MINIO_ACCESS_KEY: c2-server
+      MINIO_SECRET_KEY_FILE: /run/secrets/minio_c2_password
+      # S3 URL given to Pilot 2 and used in photo links; empty =
+      # https://C2_PUBLIC_HOST:9000.
+      MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:-}
+      MEDIA_LOCAL_TZ: ${MEDIA_LOCAL_TZ:-Asia/Bangkok}
+    secrets: [postgres_password, jwt_key, bootstrap_admin_password, mqtt_admin_password, minio_c2_password]
     networks: [edge, internal]
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
+      mosquitto: { condition: service_started }
+      minio-init: { condition: service_completed_successfully }
     healthcheck:
       # distroless has no shell or curl; the binary is checked by Traefik and /readyz.
       disable: true
@@ -125,6 +218,11 @@ volumes:
   pgdata:
     external: true
     name: dji-c2_pgdata
+  # Mosquitto's dynamic-security.json (users per remote controller) and
+  # retained messages. Losing it only means binding the controllers again.
+  mqttdata: {}
+  # Photos (c2-media, 365 days) and thumbnails (c2-thumbs).
+  miniodata: {}
 
 secrets:
   # From POSTGRES_PASSWORD in the env file (deploy/.env, or deploy/.env.dev),
@@ -138,3 +236,12 @@ secrets:
     file: ./secrets/jwt_key
   bootstrap_admin_password:
     file: ./secrets/bootstrap_admin_password
+  # Password of the Mosquitto user "admin" (dynamic security admin), used by
+  # c2-server. Mosquitto reads it only when mqttdata is first created.
+  mqtt_admin_password:
+    file: ./secrets/mqtt_admin_password
+  # MinIO root (only minio-init uses it) and c2-server's MinIO user.
+  minio_root_password:
+    file: ./secrets/minio_root_password
+  minio_c2_password:
+    file: ./secrets/minio_c2_password

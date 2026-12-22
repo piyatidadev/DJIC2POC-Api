@@ -21,6 +21,9 @@ gen() { # name bytes
 
 gen jwt_key 48
 gen bootstrap_admin_password 18
+gen mqtt_admin_password 24
+gen minio_root_password 24
+gen minio_c2_password 24
 
 echo
 echo "First admin password (change it after the first login):"

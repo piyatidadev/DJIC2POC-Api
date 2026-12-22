@@ -51,3 +51,26 @@ func TestWithPasswordKeyValue(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestMediaDefaultsAndChecks(t *testing.T) {
+	t.Setenv("PG_DSN", "postgres://c2@postgres:5432/c2")
+	t.Setenv("JWT_KEY", "k123456789012345678901234567890123")
+	t.Setenv("C2_PUBLIC_HOST", "c2.test")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.MinIOPublicURL != "https://c2.test:9000" || c.MediaBucket != "c2-media" || c.MediaKeepDays != 365 ||
+		c.MediaLocalTZ.String() != "Asia/Bangkok" {
+		t.Fatalf("%+v", c)
+	}
+	t.Setenv("MINIO_URL", "http://minio:9000")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "MINIO_SECRET_KEY") {
+		t.Fatalf("want secret error, got %v", err)
+	}
+	t.Setenv("MINIO_SECRET_KEY", "s")
+	t.Setenv("MEDIA_STS_TTL", "1m")
+	if _, err := Load(); err == nil {
+		t.Fatal("short STS TTL accepted")
+	}
+}

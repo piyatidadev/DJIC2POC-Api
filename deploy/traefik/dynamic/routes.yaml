@@ -2,7 +2,7 @@
 http:
   routers:
     api:
-      rule: "PathPrefix(`/api/`) || Path(`/healthz`) || Path(`/readyz`)"
+      rule: "PathPrefix(`/api/`) || PathPrefix(`/pilot-api/`) || PathPrefix(`/storage/api/`) || PathPrefix(`/media/api/`) || Path(`/healthz`) || Path(`/readyz`)"
       entryPoints: [websecure]
       service: c2-server
       middlewares: [security-headers]
@@ -16,6 +16,15 @@ http:
       tls: {}
       priority: 1
 
+    # MinIO S3 on its own port: Pilot 2 uploads with STS keys, browsers open
+    # presigned photo links (signed for this host:port, so the Host header
+    # must reach MinIO unchanged).
+    s3:
+      rule: "PathPrefix(`/`)"
+      entryPoints: [s3]
+      service: minio
+      tls: {}
+
   services:
     c2-server:
       loadBalancer:
@@ -24,6 +33,9 @@ http:
     web:
       loadBalancer:
         servers: [{ url: "http://web:3000" }]
+    minio:
+      loadBalancer:
+        servers: [{ url: "http://minio:9000" }]
 
   middlewares:
     security-headers:
@@ -32,6 +44,20 @@ http:
         contentTypeNosniff: true
         referrerPolicy: same-origin
         stsSeconds: 31536000
+
+# MQTT for Pilot 2: TLS ends here with the same certificate, plain MQTT to
+# Mosquitto inside the network.
+tcp:
+  routers:
+    mqtt:
+      rule: "HostSNI(`*`)"
+      entryPoints: [mqtts]
+      service: mosquitto
+      tls: {}
+  services:
+    mosquitto:
+      loadBalancer:
+        servers: [{ address: "mosquitto:1883" }]
 
 tls:
   certificates:

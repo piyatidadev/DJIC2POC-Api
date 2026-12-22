@@ -14,7 +14,10 @@ import (
 
 const localsKey = "c2.principal"
 
-// RequireAuth accepts "Authorization: Bearer <jwt>".
+// RequireAuth accepts "Authorization: Bearer <jwt>". Besides signature and
+// expiry it runs the issuer's revocation check, so a user who was disabled or
+// had their role or password changed is rejected at once, not after
+// ACCESS_TTL.
 func RequireAuth(iss *token.Issuer) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		h := c.Get(fiber.HeaderAuthorization)
@@ -22,7 +25,7 @@ func RequireAuth(iss *token.Issuer) fiber.Handler {
 		if !ok || raw == "" {
 			return domain.ErrUnauthenticated
 		}
-		p, err := iss.Parse(strings.TrimSpace(raw))
+		p, err := iss.Verify(c.UserContext(), strings.TrimSpace(raw))
 		if err != nil {
 			return err
 		}

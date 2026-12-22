@@ -10,10 +10,12 @@ Design reference: `DJI_C2_POC_design.html` (14 Dec 2026).
 
 | Done | Next |
 |---|---|
-| platform (config, log, PostgreSQL, Redis, migrations) | fleet + Pilot H5 bind |
+| platform (config, log, PostgreSQL, Redis, migrations) | Pilot H5 page (client) |
 | auth: login, refresh rotation, logout, `/me`, user admin, lockout | mqttbridge, c2-sim |
 | append-only `audit_log` (writes) | telemetry on the map |
-| compose (traefik, postgres+postgis, redis, c2-server, web), CI | Mosquitto, MinIO, SRS services |
+| fleet: pairing codes, bind, update_topo, approve/reject/suspend, MQTT users | SRS service |
+| media: Pilot 2 uploads to MinIO (STS), thumbnails, photos page API | |
+| compose (traefik, postgres+postgis, redis, mosquitto, c2-server, web), CI | |
 
 ## Layout
 
@@ -22,6 +24,12 @@ cmd/c2-server/        main: config → modules → HTTP
 internal/platform/    config, logger, db, redisx, apperr, httpx
 internal/auth/        domain, password (argon2id), token (JWT), usecase,
                       repository (pg + redis), handler, middleware, authtest
+internal/fleet/       domain (+ capability table), usecase, repository
+                      (pg + Mosquitto dynamic security), handler (web,
+                      Pilot bind, MQTT update_topo), fleettest
+internal/media/       domain, usecase (Pilot upload flow, list/filter, thumbnails,
+                      retention), repository (pg + MinIO), handler (web +
+                      Pilot), thumb (512 px JPEG), mediatest
 internal/audit/       append-only audit writer
 migrations/           SQL, embedded in the binary, applied on start
 api/openapi.yaml      web API contract (/api/v1)
@@ -30,7 +38,10 @@ deploy/               compose.yaml, compose.dev.yaml, traefik, secrets
 
 Each module follows handler → usecase → repository. Other modules protect
 routes with `middleware.RequireAuth` and `middleware.RequireRole`; the
-role check always happens on the server.
+role check always happens on the server. `RequireAuth` also asks the auth
+module whether the user's sessions were ended (disabled, role or password
+changed; a per-user cutoff in Redis), so such a token is refused at once
+rather than after `ACCESS_TTL`. If Redis is down it fails closed.
 
 ## Run locally
 
@@ -44,8 +55,8 @@ DJI C2 POC/
 ```
 
 Then, in `DJIC2POC-Api`, create the database volume (once per machine) and
-start everything (web, c2-server, PostgreSQL/PostGIS, Redis, Traefik); the
-migrations are applied on start:
+start everything (web, c2-server, PostgreSQL/PostGIS, Redis, Mosquitto,
+Traefik); the migrations are applied on start:
 
 ```sh
 docker volume create dji-c2_pgdata
@@ -60,8 +71,10 @@ the external volume `dji-c2_pgdata`, so restarts, `down` and even `down -v`
 keep it; only `docker volume rm dji-c2_pgdata` deletes it.
 
 The dev stack uses fixed, committed values from `deploy/.env.dev` and
-`deploy/dev-secrets/`, so it needs no setup. Port 80 and 127.0.0.1:5434 /
-6379 must be free.
+`deploy/dev-secrets/`, so it needs no setup. Ports 80, 1883 (MQTT for a
+remote controller on the LAN), 9000 (MinIO S3) and 127.0.0.1:5434 / 6379 must be free. To
+bind a real controller, set `MQTT_PUBLIC_URL` and `C2_PUBLIC_URL` in
+`deploy/.env.dev` to this PC's LAN IP.
 
 A real server instead copies `deploy/.env.example` to `deploy/.env`, runs
 `sh deploy/gen-secrets.sh`, `docker volume create dji-c2_pgdata` and starts
@@ -87,8 +100,88 @@ from `deploy/.env.dev`). Create the test database once, and again if the
 docker compose -f Docker-compose.yaml exec postgres psql -U postgres -c "CREATE DATABASE c2_test"
 ```
 
+The fleet's broker test needs Mosquitto 2.1 with `deploy/mosquitto/mosquitto.conf`
+(the dev stack's one works, admin password from `deploy/dev-secrets/mqtt_admin_password`):
+
+```sh
+TEST_MQTT_URL=tcp://localhost:1883 TEST_MQTT_PASSWORD=mqttdev1234 \
+  go test -tags integration ./internal/fleet/repository/
+```
+
 In VS Code, add `"gopls": {"buildFlags": ["-tags=integration"]}` to your
 settings so the `*_integration_test.go` files are analysed.
+
+## Fleet
+
+Registering a remote controller and its aircraft (doc: ลงทะเบียน fleet):
+
+1. An admin creates a code: `POST /api/v1/fleet/enrollments` → 6 digits,
+   15 minutes, single use (only its SHA-256 is stored).
+2. The pilot opens Pilot 2 → Cloud Service → Open Platform, enters our
+   H5 URL and the code. The page calls `POST /pilot-api/v1/bind` with the
+   code and the SNs from the JSBridge. The controller becomes a `pending`
+   device and gets an `X-Auth-Token` (24 h) plus its own Mosquitto user
+   (username = SN, random password), which may only use its own
+   `thing/product/{sn}/…` and `sys/product/{sn}/…` topics.
+3. Pilot 2 connects to MQTT and publishes `update_topo`; c2-server adds the
+   aircraft as `pending`, records the pairing in `gateway_link`, lets the
+   controller publish that aircraft's `osd`/`state`, and answers on
+   `status_reply`.
+4. The admin names the devices, sets the capability (`view` / `payload` /
+   `fly`, capped by the model in `internal/fleet/domain/models.go`) and
+   approves. Other modules ask `ActiveDevice(sn)` before using a device's
+   data, so nothing from a pending, rejected or suspended SN reaches users.
+
+Suspend disables the controller's MQTT user (Mosquitto disconnects it);
+approve turns it back on. Reject deletes the MQTT user and the token.
+
+Mosquitto disconnects a client whenever its password, roles or ACLs
+change. The fleet therefore only changes the broker when needed: an
+aircraft's topics are granted once per controller–aircraft pair (at bind
+when the H5 page sends `aircraft_sn`, otherwise at the first
+`update_topo`) and kept across power cycles.
+
+Devices from DJI that are not in the capability table can still be
+approved, but only as `view` until the table is updated. The Matrice 4 and
+RC Plus 2 rows and every `fly_to` flag come from the design document and
+must be confirmed with a real controller.
+
+## Media (photos)
+
+Doc: รูปถ่าย — upload automatically, make thumbnails, pin them on the map.
+
+1. Pilot 2 calls the DJI media routes on the `api_host` it got at bind
+   (Traefik sends `/storage/api/` and `/media/api/` to c2-server), with its
+   `X-Auth-Token`. Only **approved** controllers may upload.
+   - `POST /media/api/v1/workspaces/{ws}/files/tiny-fingerprints` and
+     `…/fast-upload`: which files we already have (never uploaded twice).
+   - `POST /storage/api/v1/workspaces/{ws}/sts`: temporary MinIO keys
+     (`MEDIA_STS_TTL`, 1 h) whose session policy only allows writing under
+     `c2-media/ws/{ws}/{rc_sn}/`.
+   - Pilot uploads straight to MinIO through Traefik `:9000`.
+   - `POST /media/api/v1/workspaces/{ws}/upload-callback`: c2-server checks
+     the object exists under that controller's prefix and that the aircraft
+     SN is approved, then stores the row (shoot position, altitudes, gimbal
+     yaw, time, lens from the file name) in `media_file`.
+2. A worker makes a 512 px JPEG per photo into `c2-thumbs`, one at a time
+   (up to 3 tries; rows still waiting are picked up after a restart).
+3. The web console reads `GET /api/v1/media` (grid, keyset paging),
+   `/media/points` (map pins, up to 5,000), `/media/facets` (filter
+   values) and `/media/{id}` (metadata + links). Every role may read them.
+   Images are presigned MinIO links (`MEDIA_URL_TTL`, 30 min) signed for
+   `MINIO_PUBLIC_URL`, so browsers load them from MinIO, not c2-server.
+4. Files older than `MEDIA_KEEP_DAYS` (365) are deleted daily, rows and
+   objects.
+
+Lens comes from the DJI file name: `_W` wide, `_Z` zoom, `_T` thermal (ir),
+`_V` visible, `_S` super resolution. Times that Pilot sends without a zone
+are read in `MEDIA_LOCAL_TZ`.
+
+`minio-init` (compose) creates the buckets and the MinIO user `c2-server`
+whose policy covers only `c2-media` and `c2-thumbs`; c2-server never uses
+the root login. MinIO took its images off Docker Hub in 2026, so compose
+pulls the last community release from `quay.io/minio` (no more security
+fixes upstream; swap `MINIO_IMAGE` for a maintained S3 server if needed).
 
 ## Configuration
 
@@ -100,11 +193,28 @@ settings so the `*_integration_test.go` files are analysed.
 | `REDIS_URL` | `redis://localhost:6379/0` | |
 | `JWT_KEY_FILE` | — | ≥ 32 bytes |
 | `ACCESS_TTL` / `REFRESH_TTL` | `15m` / `168h` | |
-| `LOGIN_MAX_FAIL` / `LOGIN_LOCKOUT` | `5` / `15m` | per IP + username |
+| `LOGIN_MAX_FAIL` / `LOGIN_LOCKOUT` | `5` / `1m` | per IP + username |
+| `LOGIN_IP_MAX_FAIL` / `LOGIN_IP_WINDOW` | `30` / `15m` | per IP over all usernames; a success does not reset it |
+| `LOGIN_HASH_CONCURRENCY` | `4` | argon2id hashes at once (64 MiB each); more waits ≤ 5 s, then 503 |
 | `TRUSTED_PROXIES` | — | CIDRs whose `X-Forwarded-For` is trusted |
 | `BOOTSTRAP_ADMIN_USER`, `BOOTSTRAP_ADMIN_PASSWORD_FILE` | `admin` | used only when `users` is empty |
 | `MIGRATE_ON_START` | `true` | |
 | `TELEMETRY_KEEP_DAYS` | `180` | daily `telemetry_point` partitions older than this are dropped hourly |
+| `C2_WORKSPACE_ID` | zero UUID | fixed workspace of the POC; must be a UUID |
+| `MQTT_URL` | — | broker for c2-server, e.g. `tcp://mosquitto:1883`; empty = no broker (bind fails with `mqtt_unavailable`) |
+| `MQTT_USERNAME`, `MQTT_PASSWORD_FILE` | `admin` | Mosquitto dynamic security admin |
+| `MQTT_PUBLIC_URL` | `ssl://C2_PUBLIC_HOST:8883` | broker URL given to Pilot 2 at bind |
+| `C2_PUBLIC_URL` | `https://C2_PUBLIC_HOST` | API host given to Pilot 2 at bind |
+| `ENROLLMENT_TTL` / `PILOT_TOKEN_TTL` | `15m` / `24h` | pairing code / `X-Auth-Token` lifetime |
+| `BIND_MAX_FAIL` / `BIND_LOCKOUT` | `10` / `15m` | wrong pairing codes per IP |
+| `MINIO_URL` | — | how c2-server reaches MinIO, e.g. `http://minio:9000`; empty = uploads off |
+| `MINIO_PUBLIC_URL` | `https://C2_PUBLIC_HOST:9000` | S3 URL for Pilot 2 and photo links |
+| `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY_FILE` | `c2-server` | c2-server's MinIO user (not root) |
+| `MINIO_REGION` | `us-east-1` | |
+| `MEDIA_BUCKET` / `THUMB_BUCKET` | `c2-media` / `c2-thumbs` | |
+| `MEDIA_KEEP_DAYS` | `365` | |
+| `MEDIA_STS_TTL` / `MEDIA_URL_TTL` | `1h` / `30m` | Pilot upload keys (15m–12h) / presigned links |
+| `MEDIA_LOCAL_TZ` | `Asia/Bangkok` | zone of Pilot times without one |
 
 Every secret `X` can be given as `X_FILE` (Docker secret) or, in dev, `X`.
 

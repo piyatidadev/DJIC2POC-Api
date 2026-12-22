@@ -24,6 +24,19 @@ const (
 	ActionBootstrap    = "user.bootstrap_admin"
 )
 
+// Actions written by the fleet module.
+const (
+	ActionEnrollmentCreate = "fleet.enrollment_create"
+	ActionEnrollmentRevoke = "fleet.enrollment_revoke"
+	ActionBind             = "fleet.bind"
+	ActionBindFailed       = "fleet.bind_failed"
+	ActionDeviceDiscovered = "fleet.device_discovered"
+	ActionDeviceApprove    = "fleet.device_approve"
+	ActionDeviceReject     = "fleet.device_reject"
+	ActionDeviceSuspend    = "fleet.device_suspend"
+	ActionDeviceUpdate     = "fleet.device_update"
+)
+
 type Entry struct {
 	UserID   string // empty when unknown (e.g. failed login)
 	Username string

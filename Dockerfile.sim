@@ -1,0 +1,16 @@
+# syntax=docker/dockerfile:1.7
+# c2-sim: simulated Pilot 2 controllers for the dev stack (compose.dev.yaml,
+# profile "sim"). Not built by CI and never deployed to a server.
+FROM golang:1.26-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY . .
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/c2-sim ./cmd/c2-sim && mkdir -p /out/data
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/c2-sim /c2-sim
+COPY --from=build --chown=65532:65532 /out/data /data
+USER nonroot:nonroot
+ENTRYPOINT ["/c2-sim"]

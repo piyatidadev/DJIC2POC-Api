@@ -51,6 +51,7 @@ type Principal struct {
 	Username string
 	Role     Role
 	IP       string
+	IssuedAt time.Time // of the access token; compared with the user's session cutoff
 }
 
 var (
@@ -61,6 +62,11 @@ var (
 	ErrUserNotFound       = apperr.New(apperr.NotFound, "user_not_found", "ไม่พบผู้ใช้")
 	ErrUsernameTaken      = apperr.New(apperr.Conflict, "username_taken", "ชื่อผู้ใช้นี้มีอยู่แล้ว")
 	ErrSelfLockout        = apperr.New(apperr.Invalid, "self_lockout", "ผู้ดูแลระงับหรือลดสิทธิ์ตัวเองไม่ได้")
+	ErrLastAdmin          = apperr.New(apperr.Conflict, "last_admin", "ต้องมีผู้ดูแลที่ใช้งานได้อย่างน้อย 1 คน")
+	// ErrBusy: too many password hashes already queued (argon2id needs
+	// 64 MiB each, so they are bounded).
+	ErrBusy = &apperr.Error{Kind: apperr.Unavailable, Code: "server_busy",
+		Msg: "ระบบกำลังมีผู้เข้าระบบจำนวนมาก กรุณาลองใหม่อีกครั้ง", RetryAfter: 2 * time.Second}
 )
 
 // ErrLocked is returned while a username+IP is locked out.

@@ -110,3 +110,44 @@ func TestAuditLogIsAppendOnly(t *testing.T) {
 		t.Fatal("TRUNCATE on audit_log must fail")
 	}
 }
+
+// Two admins demoting each other at the same time: Modify serialises them,
+// so the second one sees a single active admin and is refused.
+func TestModifyKeepsLastAdminUnderConcurrency(t *testing.T) {
+	pool := openDB(t)
+	ctx := context.Background()
+	users := repository.NewUsers(pool)
+	a, _ := users.Create(ctx, domain.User{Username: "admin.a", DisplayName: "a", PasswordHash: "x", Role: domain.RoleAdmin})
+	b, _ := users.Create(ctx, domain.User{Username: "admin.b", DisplayName: "b", PasswordHash: "x", Role: domain.RoleAdmin})
+
+	errLast := errors.New("last admin")
+	demote := func(id string) error {
+		_, err := users.Modify(ctx, id, func(cur domain.User, admins int) (domain.User, error) {
+			time.Sleep(50 * time.Millisecond) // widen the race window
+			if admins <= 1 {
+				return cur, errLast
+			}
+			cur.Role = domain.RoleViewer
+			return cur, nil
+		})
+		return err
+	}
+	errs := make(chan error, 2)
+	go func() { errs <- demote(a.ID) }()
+	go func() { errs <- demote(b.ID) }()
+	e1, e2 := <-errs, <-errs
+	if (e1 == nil) == (e2 == nil) {
+		t.Fatalf("want exactly one success, got %v and %v", e1, e2)
+	}
+	var n int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM users WHERE role = 'admin' AND NOT disabled`).Scan(&n)
+	if n != 1 {
+		t.Fatalf("active admins = %d, want 1", n)
+	}
+
+	// An error from fn rolls back; a missing id is not found.
+	if _, err := users.Modify(ctx, "00000000-0000-0000-0000-000000000000",
+		func(cur domain.User, _ int) (domain.User, error) { return cur, nil }); !errors.Is(err, domain.ErrUserNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+}

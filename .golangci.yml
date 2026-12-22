@@ -11,6 +11,8 @@ linters:
     gosec:
       excludes:
         - G101 # constant names like "token_invalid" are not credentials
+    misspell:
+      ignore-rules: [mosquitto] # the MQTT broker, not a typo
   exclusions:
     # comments: revive's "exported ... should have comment" rule.
     # std-error-handling: unchecked Close/Flush errors in defers.
