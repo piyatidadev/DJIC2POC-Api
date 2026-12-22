@@ -2,7 +2,7 @@
 
 // Run with a disposable database:
 //
-//	TEST_PG_DSN=postgres://postgres:develop@localhost:5434/c2_test?sslmode=disable go test -tags integration ./...
+//	TEST_PG_DSN=postgres://postgres:develop@localhost:3434/c2_test?sslmode=disable go test -tags integration ./...
 package repository_test
 
 import (

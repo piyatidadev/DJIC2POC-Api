@@ -2,7 +2,7 @@
 
 // Runs the media Store against PostgreSQL with PostGIS:
 //
-//	TEST_PG_DSN=postgres://postgres:develop@localhost:5434/c2_test?sslmode=disable \
+//	TEST_PG_DSN=postgres://postgres:develop@localhost:3434/c2_test?sslmode=disable \
 //	  go test -tags integration ./internal/media/repository/
 //
 // It drives the real usecase.Service over the Store (objects stay in

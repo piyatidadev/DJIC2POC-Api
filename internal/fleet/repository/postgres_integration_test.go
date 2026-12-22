@@ -2,7 +2,7 @@
 
 // Runs the fleet Store against PostgreSQL with PostGIS:
 //
-//	TEST_PG_DSN=postgres://postgres:develop@localhost:5434/c2_test?sslmode=disable \
+//	TEST_PG_DSN=postgres://postgres:develop@localhost:3434/c2_test?sslmode=disable \
 //	  go test -tags integration ./internal/fleet/repository/
 //
 // It drives the real usecase.Service over the Store, so the SQL and the

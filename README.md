@@ -72,7 +72,7 @@ keep it; only `docker volume rm dji-c2_pgdata` deletes it.
 
 The dev stack uses fixed, committed values from `deploy/.env.dev` and
 `deploy/dev-secrets/`, so it needs no setup. Ports 80, 1883 (MQTT for a
-remote controller on the LAN), 9000 (MinIO S3) and 127.0.0.1:5434 / 6379 must be free. To
+remote controller on the LAN), 9000 (MinIO S3) and 127.0.0.1:3434 / 6379 must be free. To
 bind a real controller, set `MQTT_PUBLIC_URL` and `C2_PUBLIC_URL` in
 `deploy/.env.dev` to this PC's LAN IP.
 
@@ -80,19 +80,29 @@ A real server instead copies `deploy/.env.example` to `deploy/.env`, runs
 `sh deploy/gen-secrets.sh`, `docker volume create dji-c2_pgdata` and starts
 `docker compose -f deploy/compose.yaml --env-file deploy/.env up -d`.
 
-Without Docker for the web, run `c2-server` with `go run ./cmd/c2-server`
-(Postgres and Redis from the dev compose) and `npm run dev` in the client;
+To work on the backend, run `c2-server` with `go run` instead of in Docker:
+
+```sh
+powershell -ExecutionPolicy Bypass -File scripts/run-local.ps1   # Windows
+sh scripts/run-local.sh                                           # Linux / macOS / WSL
+```
+
+The script starts Postgres, Redis, Mosquitto and Traefik from the dev stack,
+stops the containerised c2-server, and runs `go run ./cmd/c2-server` on
+`:8080` with the values from `deploy/.env.dev` and `deploy/dev-secrets/`
+(variables already set in the shell win). Pass `-NoDocker` / `--no-docker`
+when the dependencies are already up. Then run `npm run dev` in the client;
 Next.js forwards `/api/*` to `http://localhost:8080`.
 
 ## Tests
 
 ```sh
 go test ./...                                                    # unit
-TEST_PG_DSN=postgres://postgres:develop@localhost:5434/c2_test?sslmode=disable \
+TEST_PG_DSN=postgres://postgres:develop@localhost:3434/c2_test?sslmode=disable \
   go test -tags integration ./...                                # needs PostGIS
 ```
 
-The integration tests use the dev stack's PostGIS (`localhost:5434`, login
+The integration tests use the dev stack's PostGIS (`localhost:3434`, login
 from `deploy/.env.dev`). Create the test database once, and again if the
 `dji-c2_pgdata` volume is recreated:
 
