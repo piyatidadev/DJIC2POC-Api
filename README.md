@@ -189,9 +189,10 @@ are read in `MEDIA_LOCAL_TZ`.
 
 `minio-init` (compose) creates the buckets and the MinIO user `c2-server`
 whose policy covers only `c2-media` and `c2-thumbs`; c2-server never uses
-the root login. MinIO took its images off Docker Hub in 2026, so compose
-pulls the last community release from `quay.io/minio` (no more security
-fixes upstream; swap `MINIO_IMAGE` for a maintained S3 server if needed).
+the root login. MinIO no longer publishes images (its Docker Hub and
+quay.io repositories are gone), so compose uses Chainguard's build,
+`cgr.dev/chainguard/minio:latest`, for both `minio` and `minio-init`. Set
+`MINIO_IMAGE` to pin a digest or use another MinIO build.
 
 ## Configuration
 
