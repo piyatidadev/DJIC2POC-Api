@@ -9,9 +9,11 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"gitlab.com/djic2poc/djic2poc-api/internal/audit"
@@ -36,11 +38,29 @@ func openDB(t *testing.T) *pgxpool.Pool {
 	if _, err := db.Migrate(pool); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	// Fresh rows per test; audit_log is append-only so it is not cleaned.
-	if _, err := pool.Exec(ctx, `DELETE FROM refresh_token; DELETE FROM users;`); err != nil {
+	// The tests count all users, but other packages share this database and
+	// their rows reference users. So each test gets empty copies of the auth
+	// tables in its own schema; audit_log is still the real one in public.
+	// LIKE does not copy foreign keys.
+	schema := "authtest_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	t.Cleanup(func() {
+		if _, err := pool.Exec(ctx, `DROP SCHEMA IF EXISTS `+schema+` CASCADE`); err != nil {
+			t.Errorf("drop %s: %v", schema, err)
+		}
+	})
+	if _, err := pool.Exec(ctx, `CREATE SCHEMA `+schema+`;
+		CREATE TABLE `+schema+`.users (LIKE public.users INCLUDING ALL);
+		CREATE TABLE `+schema+`.refresh_token (LIKE public.refresh_token INCLUDING ALL);`); err != nil {
 		t.Fatal(err)
 	}
-	return pool
+	cfg := pool.Config()
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
+	own, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(own.Close)
+	return own
 }
 
 func TestUsersAndTokens(t *testing.T) {
