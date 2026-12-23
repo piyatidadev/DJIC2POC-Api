@@ -1,5 +1,5 @@
 # Runs c2-server with `go run` against the dev stack's Postgres, Redis and
-# Mosquitto (from Docker-compose.yaml), using deploy/.env.dev and
+# Mosquitto and MinIO (from Docker-compose.yaml), using deploy/.env.dev and
 # deploy/dev-secrets/. Listens on :8080; `npm run dev` in DJIC2POC-Client
 # forwards /api/* to it.
 #
@@ -27,9 +27,9 @@ foreach ($line in Get-Content 'deploy/.env.dev') {
 
 if (-not $NoDocker) {
     docker volume create dji-c2_pgdata | Out-Null   # no-op if it exists
-    docker compose -f Docker-compose.yaml up -d postgres redis mosquitto
+    docker compose -f Docker-compose.yaml up -d postgres redis mosquitto minio minio-init
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    # Traefik publishes Mosquitto on localhost:1883; --no-deps keeps it from
+    # Traefik publishes Mosquitto on localhost:1883 and MinIO on :9000; --no-deps keeps it from
     # starting the containerised c2-server and web.
     docker compose -f Docker-compose.yaml up -d --no-deps traefik
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -46,6 +46,10 @@ Set-DefaultEnv 'BOOTSTRAP_ADMIN_PASSWORD_FILE' 'deploy/dev-secrets/bootstrap_adm
 Set-DefaultEnv 'MQTT_URL' 'tcp://localhost:1883'
 Set-DefaultEnv 'MQTT_USERNAME' 'admin'
 Set-DefaultEnv 'MQTT_PASSWORD_FILE' 'deploy/dev-secrets/mqtt_admin_password'
+Set-DefaultEnv 'MINIO_URL' 'http://localhost:9000'   # through Traefik
+Set-DefaultEnv 'MINIO_PUBLIC_URL' 'http://localhost:9000'
+Set-DefaultEnv 'MINIO_ACCESS_KEY' 'c2-server'
+Set-DefaultEnv 'MINIO_SECRET_KEY_FILE' 'deploy/dev-secrets/minio_c2_password'
 
 Write-Host "c2-server on http://localhost:8080 (Ctrl+C to stop)"
 go run ./cmd/c2-server

@@ -90,7 +90,7 @@ powershell -ExecutionPolicy Bypass -File scripts/run-local.ps1   # Windows
 sh scripts/run-local.sh                                           # Linux / macOS / WSL
 ```
 
-The script starts Postgres, Redis, Mosquitto and Traefik from the dev stack,
+The script starts Postgres, Redis, Mosquitto, MinIO and Traefik from the dev stack,
 stops the containerised c2-server, and runs `go run ./cmd/c2-server` on
 `:8080` with the values from `deploy/.env.dev` and `deploy/dev-secrets/`
 (variables already set in the shell win). Pass `-NoDocker` / `--no-docker`

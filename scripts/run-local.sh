@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs c2-server with `go run` against the dev stack's Postgres, Redis and
-# Mosquitto (from Docker-compose.yaml), using deploy/.env.dev and
+# Mosquitto and MinIO (from Docker-compose.yaml), using deploy/.env.dev and
 # deploy/dev-secrets/. Listens on :8080; `npm run dev` in DJIC2POC-Client
 # forwards /api/* to it. Same as scripts/run-local.ps1, for Linux/macOS/WSL.
 #
@@ -23,8 +23,8 @@ done < deploy/.env.dev
 
 if [ "${1:-}" != "--no-docker" ]; then
 	docker volume create dji-c2_pgdata >/dev/null # no-op if it exists
-	docker compose -f Docker-compose.yaml up -d postgres redis mosquitto
-	# Traefik publishes Mosquitto on localhost:1883; --no-deps keeps it from
+	docker compose -f Docker-compose.yaml up -d postgres redis mosquitto minio minio-init
+	# Traefik publishes Mosquitto on localhost:1883 and MinIO on :9000; --no-deps keeps it from
 	# starting the containerised c2-server and web.
 	docker compose -f Docker-compose.yaml up -d --no-deps traefik
 	# Stop the containerised c2-server so it does not run beside this one.
@@ -40,8 +40,13 @@ fi
 : "${MQTT_URL:=tcp://localhost:1883}"
 : "${MQTT_USERNAME:=admin}"
 : "${MQTT_PASSWORD_FILE:=deploy/dev-secrets/mqtt_admin_password}"
+: "${MINIO_URL:=http://localhost:9000}" # through Traefik
+: "${MINIO_PUBLIC_URL:=http://localhost:9000}"
+: "${MINIO_ACCESS_KEY:=c2-server}"
+: "${MINIO_SECRET_KEY_FILE:=deploy/dev-secrets/minio_c2_password}"
 export PG_DSN PG_PASSWORD REDIS_URL JWT_KEY_FILE BOOTSTRAP_ADMIN_PASSWORD_FILE \
-	MQTT_URL MQTT_USERNAME MQTT_PASSWORD_FILE
+	MQTT_URL MQTT_USERNAME MQTT_PASSWORD_FILE \
+	MINIO_URL MINIO_PUBLIC_URL MINIO_ACCESS_KEY MINIO_SECRET_KEY_FILE
 
 echo "c2-server on http://localhost:8080 (Ctrl+C to stop)"
 exec go run ./cmd/c2-server
