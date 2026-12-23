@@ -31,11 +31,12 @@ type snap struct{ items []domain.Live }
 func (s snap) Snapshot(context.Context) ([]domain.Live, error) { return s.items, nil }
 
 type rig struct {
-	app    *fiber.App
-	addr   string
-	hub    *hub.Hub
-	issuer *token.Issuer
-	revoke atomic.Bool
+	app     *fiber.App
+	addr    string
+	hub     *hub.Hub
+	history fakeHistory
+	issuer  *token.Issuer
+	revoke  atomic.Bool
 }
 
 func newRig(t *testing.T) *rig {
@@ -49,7 +50,7 @@ func newRig(t *testing.T) *rig {
 		}
 		return nil
 	}
-	h := New(snap{items: []domain.Live{{SN: "AIRCRAFT0001", Lat: &lat, Online: true}}}, r.hub,
+	h := New(snap{items: []domain.Live{{SN: "AIRCRAFT0001", Lat: &lat, Online: true}}}, &r.history, r.hub,
 		repository.NewTickets(redis.NewClient(&redis.Options{Addr: mr.Addr()}), 30*time.Second), r.issuer, check, zerolog.Nop())
 	r.app = fiber.New(fiber.Config{ErrorHandler: httpx.ErrorHandler(zerolog.Nop())})
 	h.Register(r.app.Group("/api/v1"))

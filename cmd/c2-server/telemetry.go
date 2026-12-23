@@ -26,6 +26,7 @@ import (
 // usecase → Redis/Postgres and the WebSocket hub.
 type telemetryModule struct {
 	svc     *teleusecase.Service
+	history *telerepo.History
 	hub     *hub.Hub
 	tickets *telerepo.Tickets
 	log     zerolog.Logger
@@ -34,7 +35,7 @@ type telemetryModule struct {
 // startTelemetry wires the module. Without a broker (MQTT_URL empty) the
 // WebSocket still works but nothing arrives on it.
 func startTelemetry(ctx context.Context, log zerolog.Logger, pool *pgxpool.Pool, rdb *redis.Client,
-	mq *mqttx.Client, fleet *fleetusecase.Service,
+	mq *mqttx.Client, fleet *fleetusecase.Service, workspaceID string,
 ) (*telemetryModule, error) {
 	h := hub.New(256)
 	svc := teleusecase.New(teleusecase.Deps{
@@ -52,11 +53,14 @@ func startTelemetry(ctx context.Context, log zerolog.Logger, pool *pgxpool.Pool,
 		}
 	}
 	go svc.RunSweeper(ctx, 5*time.Second)
-	return &telemetryModule{svc: svc, hub: h, tickets: telerepo.NewTickets(rdb, 30*time.Second), log: log}, nil
+	return &telemetryModule{
+		svc: svc, history: telerepo.NewHistory(pool, workspaceID), hub: h,
+		tickets: telerepo.NewTickets(rdb, 30*time.Second), log: log,
+	}, nil
 }
 
 func (m *telemetryModule) Register(api fiber.Router, iss *token.Issuer, check token.RevocationCheck) {
-	telehandler.New(m.svc, m.hub, m.tickets, iss, check, m.log).Register(api)
+	telehandler.New(m.svc, m.history, m.hub, m.tickets, iss, check, m.log).Register(api)
 }
 
 // fleetDevices answers telemetry's "is this SN approved?" from the fleet

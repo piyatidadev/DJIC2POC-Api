@@ -1,8 +1,10 @@
-// Package handler exposes live telemetry to the web console:
+// Package handler exposes live telemetry and past flights to the web console:
 //
 //	POST /api/v1/ws/ticket       access token → one-time ticket (30 s)
 //	GET  /api/v1/ws?ticket=…     WebSocket: snapshot, then live/offline events
 //	GET  /api/v1/telemetry/latest the same snapshot over plain HTTP
+//	GET  /api/v1/flights          past flights, newest first
+//	GET  /api/v1/flights/{id}/track one flight's track as GeoJSON
 //
 // Every role may watch (doc: viewer ดูอย่างเดียว). The WebSocket re-runs the
 // auth module's session check every 30 s, so a user who is disabled or whose
@@ -42,6 +44,7 @@ type Snapshotter interface {
 
 type Handler struct {
 	snap    Snapshotter
+	history History
 	hub     *hub.Hub
 	tickets Tickets
 	issuer  *token.Issuer
@@ -49,8 +52,8 @@ type Handler struct {
 	log     zerolog.Logger
 }
 
-func New(snap Snapshotter, h *hub.Hub, t Tickets, iss *token.Issuer, check token.RevocationCheck, log zerolog.Logger) *Handler {
-	return &Handler{snap: snap, hub: h, tickets: t, issuer: iss, check: check, log: log}
+func New(snap Snapshotter, hist History, h *hub.Hub, t Tickets, iss *token.Issuer, check token.RevocationCheck, log zerolog.Logger) *Handler {
+	return &Handler{snap: snap, history: hist, hub: h, tickets: t, issuer: iss, check: check, log: log}
 }
 
 // Timing of the WebSocket. Variables so tests can shorten them.
@@ -75,6 +78,8 @@ func (h *Handler) Register(r fiber.Router) {
 	auth := middleware.RequireAuth(h.issuer)
 	r.Post("/ws/ticket", auth, h.ticket)
 	r.Get("/telemetry/latest", auth, h.latest)
+	r.Get("/flights", auth, h.flights)
+	r.Get("/flights/:id/track", auth, h.track)
 	r.Get("/ws", h.upgrade, websocket.New(h.serve, websocket.Config{
 		HandshakeTimeout: 10 * time.Second,
 		ReadBufferSize:   1024,

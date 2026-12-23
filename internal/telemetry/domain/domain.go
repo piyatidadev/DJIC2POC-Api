@@ -14,6 +14,10 @@ import (
 // ErrTicket: the WebSocket ticket is unknown, already used or expired.
 var ErrTicket = apperr.New(apperr.Unauthorized, "ws_ticket_invalid", "ตั๋วเชื่อมต่อสดไม่ถูกต้องหรือหมดอายุ กรุณาเชื่อมต่อใหม่")
 
+var ErrFlightNotFound = apperr.New(apperr.NotFound, "flight_not_found", "ไม่พบเที่ยวบิน")
+
+func ErrInvalid(msg string) error { return apperr.New(apperr.Invalid, "invalid_input", msg) }
+
 type Kind string
 
 const (
@@ -175,6 +179,24 @@ type Flight struct {
 	DistanceM    float64
 	MaxElevation *float64
 	LastActivity time.Time // newest track point (or StartedAt), filled when loading an open flight
+}
+
+// FlightSummary is one row of the flights page.
+type FlightSummary struct {
+	ID           string     `json:"id"`
+	AircraftSN   string     `json:"aircraft_sn"`
+	StartedAt    time.Time  `json:"started_at"`
+	EndedAt      *time.Time `json:"ended_at"` // nil while flying
+	DistanceM    float64    `json:"distance_m"`
+	MaxElevation *float64   `json:"max_elevation"` // above takeoff (m)
+	PhotoCount   int        `json:"photo_count"`
+}
+
+// FlightFilter selects a page of flights, newest first.
+type FlightFilter struct {
+	AircraftSN string // "" = every aircraft
+	After      string // id of the last flight of the page before, "" = first page
+	Limit      int
 }
 
 // Point is one telemetry_point row (1 per second per aircraft).

@@ -14,6 +14,7 @@ Design reference: `DJI_C2_POC_design.html` (14 Dec 2026).
 | auth: login, refresh rotation, logout, `/me`, user admin, lockout | mqttbridge, c2-sim |
 | append-only `audit_log` (writes) | telemetry on the map |
 | fleet: pairing codes, bind, update_topo, approve/reject/suspend, MQTT users | SRS service |
+| telemetry: live status, flights, `GET /flights` and `/flights/{id}/track` | |
 | media: Pilot 2 uploads to MinIO (STS), thumbnails, photos page API | |
 | compose (traefik, postgres+postgis, redis, mosquitto, c2-server, web), CI | |
 
@@ -30,6 +31,8 @@ internal/fleet/       domain (+ capability table), usecase, repository
 internal/media/       domain, usecase (Pilot upload flow, list/filter, thumbnails,
                       retention), repository (pg + MinIO), handler (web +
                       Pilot), thumb (512 px JPEG), mediatest
+internal/telemetry/   osd to live status, flights and tracks; WebSocket and
+                      flight history (web)
 internal/audit/       append-only audit writer
 migrations/           SQL, embedded in the binary, applied on start
 api/openapi.yaml      web API contract (/api/v1)

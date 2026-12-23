@@ -109,7 +109,7 @@ func run(cfg config.Config, log zerolog.Logger) error {
 		defer mq.Close()
 	}
 	go fleetCleanupLoop(ctx, log, fleetSvc)
-	tele, err := startTelemetry(ctx, log, pool, rdb, mq, fleetSvc)
+	tele, err := startTelemetry(ctx, log, pool, rdb, mq, fleetSvc, cfg.WorkspaceID)
 	if err != nil {
 		return err
 	}

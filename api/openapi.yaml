@@ -677,6 +677,43 @@ paths:
                   items: { type: array, items: { $ref: "#/components/schemas/Live" } }
         "401": { $ref: "#/components/responses/Error" }
 
+  /flights:
+    get:
+      summary: Past and open flights, newest first (flights page; every role)
+      description: "Keyset paging: pass `next_cursor` back as `cursor`."
+      parameters:
+        - { name: aircraft_sn, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: One page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Flight" } }
+                  next_cursor: { type: [string, "null"] }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /flights/{id}/track:
+    get:
+      summary: A flight's track, about one point per second (every role)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: |
+            GeoJSON Feature. Each array in `properties` has one value per
+            coordinate. `geometry` is null when no track is stored, e.g. the
+            points are older than TELEMETRY_KEEP_DAYS.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FlightTrack" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -684,6 +721,37 @@ components:
     pilotToken: { type: apiKey, in: header, name: X-Auth-Token }
 
   schemas:
+    Flight:
+      type: object
+      required: [id, aircraft_sn, started_at, ended_at, distance_m, max_elevation, photo_count]
+      properties:
+        id: { type: string, format: uuid }
+        aircraft_sn: { type: string }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: [string, "null"], format: date-time, description: null while flying }
+        distance_m: { type: number }
+        max_elevation: { type: [number, "null"], description: highest height above takeoff (m) }
+        photo_count: { type: integer, description: photos this aircraft took during the flight }
+    FlightTrack:
+      type: object
+      required: [type, geometry, properties]
+      properties:
+        type: { type: string, enum: [Feature] }
+        geometry:
+          type: [object, "null"]
+          properties:
+            type: { type: string, enum: [LineString] }
+            coordinates: { type: array, items: { type: array, items: { type: number } }, description: "[lng, lat]" }
+        properties:
+          type: object
+          properties:
+            flight_id: { type: string, format: uuid }
+            ts: { type: array, items: { type: string, format: date-time } }
+            elevation: { type: array, items: { type: [number, "null"] }, description: above takeoff (m) }
+            h_speed: { type: array, items: { type: [number, "null"] }, description: m/s }
+            heading: { type: array, items: { type: [number, "null"] } }
+            battery: { type: array, items: { type: [integer, "null"] } }
+            mode_code: { type: array, items: { type: [integer, "null"] } }
     Live:
       type: object
       description: Latest status of a device (Redis latest:{sn}); optional fields are omitted until reported
