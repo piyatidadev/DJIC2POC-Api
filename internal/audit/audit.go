@@ -1,6 +1,5 @@
 // Package audit records admin and user actions in the append-only audit_log.
-// Sprint 1 covers writing; the search API (GET /api/v1/audit) comes with the
-// audit screen.
+// Recorder writes; Search and the handler package serve GET /api/v1/audit.
 package audit
 
 import (

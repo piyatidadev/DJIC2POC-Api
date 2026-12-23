@@ -20,6 +20,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"gitlab.com/djic2poc/djic2poc-api/internal/audit"
+	audithandler "gitlab.com/djic2poc/djic2poc-api/internal/audit/handler"
 	authhandler "gitlab.com/djic2poc/djic2poc-api/internal/auth/handler"
 	"gitlab.com/djic2poc/djic2poc-api/internal/auth/password"
 	authrepo "gitlab.com/djic2poc/djic2poc-api/internal/auth/repository"
@@ -144,6 +145,7 @@ func run(cfg config.Config, log zerolog.Logger) error {
 
 	api := app.Group("/api/v1")
 	authhandler.New(authSvc, issuer, cfg.CookieSecure).Register(api)
+	audithandler.New(auditRec, issuer).Register(api)
 	fleetHTTP := fleethandler.New(fleetSvc, issuer)
 	fleetHTTP.Register(api)
 	// Pilot 2 paths follow the DJI documentation, outside /api/v1.
