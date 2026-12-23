@@ -57,6 +57,8 @@ type Store interface {
 	InsertDevice(ctx context.Context, d domain.Device) (domain.Device, error)
 	// UpdateDevice writes every mutable column of d. ErrCallsignTaken.
 	UpdateDevice(ctx context.Context, d domain.Device) (domain.Device, error)
+	// MarkSeen moves last_seen_at forward to at, never back.
+	MarkSeen(ctx context.Context, sn string, at time.Time) error
 
 	ActiveLinkByRC(ctx context.Context, rcSN string) (*domain.GatewayLink, error)
 	ActiveLinkByAircraft(ctx context.Context, aircraftSN string) (*domain.GatewayLink, error)
@@ -502,6 +504,11 @@ func (s *Service) GetDevice(ctx context.Context, sn string) (DeviceView, error) 
 		return DeviceView{}, err
 	}
 	return view(d), nil
+}
+
+// MarkSeen records when telemetry last heard the device.
+func (s *Service) MarkSeen(ctx context.Context, sn string, at time.Time) error {
+	return s.Store.MarkSeen(ctx, sn, at)
 }
 
 // DeviceLinks returns the device's controller–aircraft pairing history.

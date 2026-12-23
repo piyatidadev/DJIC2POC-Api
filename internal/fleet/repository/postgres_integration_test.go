@@ -151,6 +151,17 @@ func TestStoreFullFlow(t *testing.T) {
 		t.Fatal("aircraft must be active")
 	}
 
+	// Last seen moves forward only.
+	seen := time.Now().Add(time.Minute).UTC().Truncate(time.Second)
+	for _, at := range []time.Time{seen, seen.Add(-time.Hour)} {
+		if err := e.svc.MarkSeen(ctx, ac, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d, err := e.svc.GetDevice(ctx, ac); err != nil || d.LastSeenAt == nil || !d.LastSeenAt.Equal(seen) {
+		t.Fatalf("last seen %v %v, want %v", d.LastSeenAt, err, seen)
+	}
+
 	// The aircraft moves to a second controller, then disconnects.
 	e.bind(t, rc2, false)
 	tr, err = e.svc.HandleTopo(ctx, rc2, topoMsg(t, ac))

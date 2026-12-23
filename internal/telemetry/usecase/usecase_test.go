@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -14,7 +15,19 @@ import (
 	"gitlab.com/djic2poc/djic2poc-api/internal/telemetry/domain"
 )
 
-type fakeDevices struct{ m map[string]DeviceInfo }
+type fakeDevices struct {
+	m       map[string]DeviceInfo
+	seen    []time.Time
+	seenErr error
+}
+
+func (f *fakeDevices) MarkSeen(_ context.Context, _ string, at time.Time) error {
+	if f.seenErr != nil {
+		return f.seenErr
+	}
+	f.seen = append(f.seen, at)
+	return nil
+}
 
 func (f *fakeDevices) DeviceInfo(_ context.Context, sn string) (DeviceInfo, error) {
 	return f.m[sn], nil
@@ -249,6 +262,26 @@ func TestSweepOfflineAndLostFlight(t *testing.T) {
 	e.svc.Sweep(context.Background())
 	if f := e.tracks.flights["f1"]; f.EndedAt == nil || !f.EndedAt.Equal(start) {
 		t.Fatalf("lost flight end %v", f.EndedAt)
+	}
+}
+
+func TestSweepSavesLastSeen(t *testing.T) {
+	e := newEnv()
+	ctx := context.Background()
+	e.osd(rcSN, map[string]any{"capacity_percent": 55})
+	heard := e.now
+	e.svc.Sweep(ctx)
+	if len(e.dev.seen) != 0 {
+		t.Fatal("saved while online")
+	}
+	e.now = heard.Add(31 * time.Second)
+	e.dev.seenErr = errors.New("db down")
+	e.svc.Sweep(ctx)
+	e.dev.seenErr = nil
+	e.svc.Sweep(ctx) // retries
+	e.svc.Sweep(ctx) // nothing new to save
+	if len(e.dev.seen) != 1 || !e.dev.seen[0].Equal(heard) {
+		t.Fatalf("saved %v, want once %v", e.dev.seen, heard)
 	}
 }
 
