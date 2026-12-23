@@ -216,6 +216,13 @@ func (s *Store) UpdateDevice(ctx context.Context, d domain.Device) (domain.Devic
 	return s.GetDevice(ctx, d.SN, false)
 }
 
+func (s *Store) MarkSeen(ctx context.Context, sn string, at time.Time) error {
+	// GREATEST ignores NULL, and a newer update_topo wins.
+	_, err := s.q.Exec(ctx,
+		`UPDATE device SET last_seen_at = GREATEST(last_seen_at, $2) WHERE sn = $1`, sn, at)
+	return err
+}
+
 // ---------- gateway_link ----------
 
 const linkCols = `id, rc_sn, aircraft_sn, linked_at, unlinked_at`

@@ -236,6 +236,16 @@ func (s *Store) UpdateDevice(_ context.Context, d domain.Device) (domain.Device,
 	return s.withLink(d), nil
 }
 
+func (s *Store) MarkSeen(_ context.Context, sn string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d, ok := s.st.devices[sn]; ok && (d.LastSeenAt == nil || d.LastSeenAt.Before(at)) {
+		d.LastSeenAt = &at
+		s.st.devices[sn] = d
+	}
+	return nil
+}
+
 func (s *Store) activeLink(match func(domain.GatewayLink) bool) *domain.GatewayLink {
 	for _, l := range s.st.links {
 		if l.UnlinkedAt == nil && match(l) {

@@ -37,6 +37,8 @@ type DeviceInfo struct {
 // Devices is the fleet module, seen from telemetry.
 type Devices interface {
 	DeviceInfo(ctx context.Context, sn string) (DeviceInfo, error) // unknown SN = zero value, nil
+	// MarkSeen keeps the last osd time after latest:{sn} has expired.
+	MarkSeen(ctx context.Context, sn string, at time.Time) error
 }
 
 // Latest is the Redis store of the newest status per device.
@@ -105,6 +107,7 @@ type devState struct {
 	info DeviceInfo
 
 	lastSeen  time.Time
+	savedSeen time.Time // lastSeen as stored by MarkSeen
 	lastEmit  time.Time
 	lastPoint time.Time
 
@@ -400,6 +403,15 @@ func (s *Service) Sweep(ctx context.Context) {
 				s.warn("latest", err, "telemetry.redis_write")
 			}
 			s.Hub.Publish(domain.Event{Type: "offline", SN: sn})
+		}
+		// shortcut: saved only once silent, so a server restart while a device
+		// is online loses its last osd time; save periodically if that matters.
+		if !st.lastSeen.Equal(st.savedSeen) && silent >= offlineAfter {
+			if err := s.Devices.MarkSeen(ctx, sn, st.lastSeen); err != nil {
+				s.warn("seen", err, "telemetry.mark_seen") // retried by the next sweep
+			} else {
+				st.savedSeen = st.lastSeen
+			}
 		}
 		if st.flight != nil {
 			switch {

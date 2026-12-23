@@ -67,6 +67,10 @@ func (m *telemetryModule) Register(api fiber.Router, iss *token.Issuer, check to
 // module (doc: ActiveDevice before using a device's data).
 type fleetDevices struct{ svc *fleetusecase.Service }
 
+func (f fleetDevices) MarkSeen(ctx context.Context, sn string, at time.Time) error {
+	return f.svc.MarkSeen(ctx, sn, at)
+}
+
 func (f fleetDevices) DeviceInfo(ctx context.Context, sn string) (teleusecase.DeviceInfo, error) {
 	d, err := f.svc.GetDevice(ctx, sn)
 	if errors.Is(err, fleetdomain.ErrDeviceNotFound) {
