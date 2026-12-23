@@ -132,7 +132,7 @@ func validSN(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') {
 			return false
 		}
 	}
@@ -182,7 +182,7 @@ func (b *Bridge) onMessage(topic string, payload []byte) {
 func shard(sn string, n int) int {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(sn))
-	return int(h.Sum32() % uint32(n))
+	return int(h.Sum32() % uint32(n)) //nolint:gosec // n is the small, positive worker count
 }
 
 func (b *Bridge) work(ctx context.Context, q chan Message) {

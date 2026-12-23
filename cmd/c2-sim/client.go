@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -126,7 +127,8 @@ func (c *client) approveIfPending(ctx context.Context, sn string) error {
 		if err == nil {
 			break
 		}
-		if e, ok := err.(*apiError); !ok || e.Status != http.StatusNotFound {
+		var e *apiError
+		if !errors.As(err, &e) || e.Status != http.StatusNotFound {
 			return err
 		}
 		select {

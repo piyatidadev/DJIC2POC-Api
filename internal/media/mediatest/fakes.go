@@ -113,7 +113,7 @@ func match(f domain.File, flt domain.Filter) bool {
 	if b := flt.BBox; b != nil && (*f.Lng < b.MinLng || *f.Lng > b.MaxLng || *f.Lat < b.MinLat || *f.Lat > b.MaxLat) {
 		return false
 	}
-	if a := flt.After; a != nil && !(f.TakenAt.Before(a.TakenAt) || f.TakenAt.Equal(a.TakenAt) && f.ID < a.ID) {
+	if a := flt.After; a != nil && !f.TakenAt.Before(a.TakenAt) && (!f.TakenAt.Equal(a.TakenAt) || f.ID >= a.ID) {
 		return false
 	}
 	return true
