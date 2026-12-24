@@ -118,7 +118,8 @@ func run(cfg config.Config, log zerolog.Logger) error {
 	}
 	go fleetCleanupLoop(ctx, log, fleetSvc)
 	alerts := events.NewStore(pool, cfg.WorkspaceID)
-	eventSvc := events.New(fleetDevices{fleetSvc}, alerts, log)
+	zones := geo.NewStore(pool, cfg.WorkspaceID)
+	eventSvc := events.New(fleetDevices{fleetSvc}, zones, alerts, log)
 	liveDeps := live.Deps{
 		Rows: live.NewStore(pool, cfg.WorkspaceID), Capacities: live.NewRedisCapacities(rdb),
 		Devices: fleetDevices{fleetSvc}, RTMPURL: cfg.RTMPPublicURL, Key: cfg.JWTKey, Log: log,
@@ -127,7 +128,7 @@ func run(cfg config.Config, log zerolog.Logger) error {
 		liveDeps.MQTT = mq
 	}
 	liveSvc := live.New(liveDeps)
-	tele, err := startTelemetry(ctx, log, pool, rdb, mq, fleetSvc, cfg.WorkspaceID, map[mqttbridge.Kind]mqttbridge.Sink{
+	tele, err := startTelemetry(ctx, log, pool, rdb, mq, fleetSvc, cfg.WorkspaceID, eventSvc, map[mqttbridge.Kind]mqttbridge.Sink{
 		mqttbridge.KindEvents:        eventSvc.OnEvent,
 		mqttbridge.KindState:         liveSvc.OnState,
 		mqttbridge.KindServicesReply: liveSvc.OnReply,
@@ -168,7 +169,7 @@ func run(cfg config.Config, log zerolog.Logger) error {
 	authhandler.New(authSvc, issuer, cfg.CookieSecure).Register(api)
 	audithandler.New(auditRec, issuer).Register(api)
 	eventshandler.New(alerts, auditRec, issuer, log).Register(api)
-	geohandler.New(geo.NewStore(pool, cfg.WorkspaceID), auditRec, issuer, log).Register(api)
+	geohandler.New(zones, auditRec, issuer, log).Register(api)
 	liveHTTP := livehandler.New(liveSvc, auditRec, issuer, log)
 	liveHTTP.Register(api)
 	liveHTTP.RegisterHook(app)

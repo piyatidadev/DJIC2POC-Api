@@ -44,7 +44,7 @@ func TestOnEvent(t *testing.T) {
 		ac:        {SN: ac, Status: fleet.StatusActive},
 	}
 	store := &fakeStore{}
-	svc := New(devices, store, zerolog.Nop())
+	svc := New(devices, nil, store, zerolog.Nop())
 	at := time.Now()
 	send := func(sn, method, data string) []Event {
 		t.Helper()
@@ -94,5 +94,53 @@ func TestOnEvent(t *testing.T) {
 		if got = send(m[0], m[1], m[2]); len(got) != 0 {
 			t.Fatalf("%v: %+v", m, got)
 		}
+	}
+}
+
+type fakeZones struct {
+	noFly   string
+	outside bool
+	err     error
+}
+
+func (f *fakeZones) Breach(context.Context, float64, float64) (string, bool, error) {
+	return f.noFly, f.outside, f.err
+}
+
+func TestOnFix(t *testing.T) {
+	zones, store := &fakeZones{}, &fakeStore{}
+	svc := New(fakeFleet{}, zones, store, zerolog.Nop())
+	at := time.Now()
+	fix := func(z fakeZones, after time.Duration) []Event {
+		t.Helper()
+		*zones, store.got, at = z, nil, at.Add(after)
+		if err := svc.OnFix(context.Background(), "AIRCRAFT1", 14, 100, at); (err != nil) != (z.err != nil || store.fail) {
+			t.Fatal(err)
+		}
+		return store.got
+	}
+	in := fakeZones{noFly: "โรงเรียน", outside: true}
+
+	if got := fix(fakeZones{}, 0); len(got) != 0 {
+		t.Fatalf("allowed: %+v", got)
+	}
+	fix(fakeZones{err: errors.New("db down")}, time.Second)
+	store.fail = true
+	fix(in, time.Second)
+	store.fail = false
+	got := fix(in, time.Second)
+	if len(got) != 1 || got[0].SN != "AIRCRAFT1" || got[0].Code != codeNoFly || got[0].Level != LevelWarning || !strings.Contains(got[0].Message, "โรงเรียน") {
+		t.Fatalf("no-fly, after a failed write: %+v", got)
+	}
+	for range 5 { // staying inside is one event, however long
+		if got = fix(in, repeatWithin-time.Second); len(got) != 0 {
+			t.Fatalf("still inside: %+v", got)
+		}
+	}
+	if got = fix(fakeZones{outside: true}, time.Second); len(got) != 1 || got[0].Code != codeOutsideZone {
+		t.Fatalf("outside: %+v", got)
+	}
+	if got = fix(in, repeatWithin); len(got) != 1 {
+		t.Fatalf("back inside later: %+v", got)
 	}
 }

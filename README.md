@@ -15,8 +15,8 @@ Design reference: `DJI_C2_POC_design.html` (14 Dec 2026).
 | append-only `audit_log`: writes and `GET /audit` (admin) | telemetry on the map |
 | fleet: pairing codes, bind, update_topo, approve/reject/suspend, MQTT users | live: DVR recordings |
 | live: open and close video (RTMP into SRS), lens switching, stream keys and play tokens; WebRTC, HTTP-FLV, HLS out | |
-| geo: flight zones (allowed, no-fly), `/zones` (every role reads, admin edits); nothing checks them until click-to-fly | |
-| events: HMS alarms and other device events, `GET /alerts`, acknowledge | |
+| geo: flight zones (allowed, no-fly), `/zones` (every role reads, admin edits); flying in a no-fly zone or outside the allowed ones raises an alert | |
+| events: HMS alarms, other device events and zone breaches, `GET /alerts`, acknowledge | |
 | telemetry: live status, flights, `GET /flights` and `/flights/{id}/track` | |
 | media: Pilot 2 uploads to MinIO (STS), thumbnails, photos page API | |
 | compose (traefik, postgres+postgis, redis, mosquitto, c2-server, web), CI | |
@@ -36,8 +36,8 @@ internal/media/       domain, usecase (Pilot upload flow, list/filter, thumbnail
                       Pilot), thumb (512 px JPEG), mediatest
 internal/telemetry/   osd to live status, flights and tracks; WebSocket and
                       flight history (web)
-internal/events/       device events (HMS, return home, stick control lost) to
-                      hms_event; handler (web: list, acknowledge)
+internal/events/       device events (HMS, return home, stick control lost) and
+                      zone breaches to hms_event; handler (web: list, acknowledge)
 internal/live/         live video: commands to the controller, SRS hooks,
                       play tokens; handler (web + SRS)
 internal/geo/          flight zones, GeoJSON to PostGIS; handler (web; admin edits)

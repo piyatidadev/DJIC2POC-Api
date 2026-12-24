@@ -1,5 +1,6 @@
 // Package events stores device events (HMS alarms, return to home, stick
-// control lost) from thing/product/{gateway_sn}/events in hms_event.
+// control lost) from thing/product/{gateway_sn}/events, and flights that break
+// the zones, in hms_event.
 // Service receives them; Store and the handler package serve /api/v1/alerts.
 package events
 
@@ -30,10 +31,13 @@ const (
 	methodReturnHome      = "return_home_info"
 	methodJoystickInvalid = "joystick_invalid_notify"
 
+	codeNoFly       = "zone_nofly"
+	codeOutsideZone = "zone_outside"
+
 	maxAlarms  = 20 // DJI's limit per hms message
 	maxCodeLen = 64
 	// The same notice again within this time is one event: the return path is
-	// sent again whenever it changes.
+	// sent again whenever it changes, and GPS jitters across a zone's border.
 	repeatWithin = 2 * time.Minute
 )
 
@@ -41,7 +45,7 @@ const (
 type Event struct {
 	SN      string
 	Level   int
-	Code    string // DJI alarm code, or the method for events that have none
+	Code    string // DJI alarm code, the method for events that have none, or zone_*
 	Module  *int16
 	Message string
 	TS      time.Time
@@ -56,8 +60,14 @@ type Inserter interface {
 	Insert(ctx context.Context, e Event) error
 }
 
+// Zones is the geo module.
+type Zones interface {
+	Breach(ctx context.Context, lat, lng float64) (noFly string, outside bool, err error)
+}
+
 type Service struct {
 	devices Devices
+	zones   Zones
 	store   Inserter
 	log     zerolog.Logger
 
@@ -65,11 +75,11 @@ type Service struct {
 	// restart; load the last rows at start if that gets noisy.
 	mu     sync.Mutex
 	alarms map[string]map[string]bool // gateway SN → alarms in its last hms message
-	heard  map[string]time.Time       // aircraft SN + method → last time heard
+	heard  map[string]time.Time       // aircraft SN + code + message → last time heard
 }
 
-func New(d Devices, s Inserter, log zerolog.Logger) *Service {
-	return &Service{devices: d, store: s, log: log, alarms: map[string]map[string]bool{}, heard: map[string]time.Time{}}
+func New(d Devices, z Zones, s Inserter, log zerolog.Logger) *Service {
+	return &Service{devices: d, zones: z, store: s, log: log, alarms: map[string]map[string]bool{}, heard: map[string]time.Time{}}
 }
 
 // OnEvent is the mqttbridge sink for thing/product/{gateway_sn}/events.
@@ -156,17 +166,41 @@ func (s *Service) onNotice(ctx context.Context, m mqttbridge.Message, level int,
 	if err != nil || sn == "" {
 		return err
 	}
-	key := sn + " " + m.Method + " " + message
+	return s.notice(ctx, Event{SN: sn, Level: level, Code: m.Method, Message: message, TS: m.Received})
+}
+
+// OnFix checks the position of a flying, approved aircraft against the zones.
+// The live map shows the same messages (zoneBreach in the web client).
+func (s *Service) OnFix(ctx context.Context, sn string, lat, lng float64, at time.Time) error {
+	noFly, outside, err := s.zones.Breach(ctx, lat, lng)
+	if err != nil {
+		return err
+	}
+	e := Event{SN: sn, Level: LevelWarning, TS: at}
+	switch {
+	case noFly != "":
+		e.Code, e.Message = codeNoFly, fmt.Sprintf(`อยู่ในเขตห้ามบิน "%s"`, noFly)
+	case outside:
+		e.Code, e.Message = codeOutsideZone, "อยู่นอกเขตที่อนุญาต"
+	default:
+		return nil
+	}
+	return s.notice(ctx, e)
+}
+
+// notice stores e unless the same one was heard within repeatWithin.
+func (s *Service) notice(ctx context.Context, e Event) error {
+	key := e.SN + " " + e.Code + " " + e.Message
 	s.mu.Lock()
 	last, ok := s.heard[key]
 	s.mu.Unlock()
-	if !ok || m.Received.Sub(last) >= repeatWithin {
-		if err := s.store.Insert(ctx, Event{SN: sn, Level: level, Code: m.Method, Message: message, TS: m.Received}); err != nil {
+	if !ok || e.TS.Sub(last) >= repeatWithin {
+		if err := s.store.Insert(ctx, e); err != nil {
 			return err
 		}
 	}
 	s.mu.Lock()
-	s.heard[key] = m.Received
+	s.heard[key] = e.TS
 	s.mu.Unlock()
 	return nil
 }

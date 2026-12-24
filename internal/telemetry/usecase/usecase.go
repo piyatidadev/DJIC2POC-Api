@@ -64,11 +64,17 @@ type Publisher interface {
 	Publish(e domain.Event)
 }
 
+// Fixes hears where a flying aircraft is, once a second (zone alerts).
+type Fixes interface {
+	OnFix(ctx context.Context, sn string, lat, lng float64, at time.Time) error
+}
+
 type Deps struct {
 	Devices Devices
 	Latest  Latest
 	Tracks  Tracks
 	Hub     Publisher
+	Fixes   Fixes // nil = nobody listens
 	Log     zerolog.Logger
 	Now     func() time.Time
 }
@@ -293,6 +299,11 @@ func (s *Service) track(ctx context.Context, st *devState, now time.Time) {
 		}
 		if err := s.Tracks.InsertPoint(ctx, p); err != nil {
 			s.warn("point", err, "telemetry.point_insert")
+		}
+		if airborne && s.Fixes != nil {
+			if err := s.Fixes.OnFix(ctx, l.SN, *l.Lat, *l.Lng, now); err != nil {
+				s.warn("fix", err, "telemetry.zone_check")
+			}
 		}
 	}
 }

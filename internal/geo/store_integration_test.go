@@ -76,11 +76,31 @@ func TestStore(t *testing.T) {
 		}
 	}
 
+	for name, tt := range map[string]struct {
+		lat, lng float64
+		noFly    string
+		outside  bool
+	}{
+		"allowed": {14.02, 100.605, "", false},
+		"no-fly":  {14.01, 100.625, "ถนน", false},
+		"outside": {14.05, 100.61, "", true},
+	} {
+		if noFly, outside, err := store.Breach(ctx, tt.lat, tt.lng); err != nil || noFly != tt.noFly || outside != tt.outside {
+			t.Errorf("breach %s: %q %v %v", name, noFly, outside, err)
+		}
+	}
+	if noFly, outside, err := geo.NewStore(pool, uuid.NewString()).Breach(ctx, 14.05, 100.61); err != nil || noFly != "" || outside {
+		t.Errorf("breach without zones: %q %v %v", noFly, outside, err)
+	}
+
 	off := false
 	want := noFly
 	want.Active = false
 	if got, err := store.Update(ctx, noFly.ID, geo.Edit{Active: &off}); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("switch off: %+v %v", got, err)
+	}
+	if noFly, _, err := store.Breach(ctx, 14.01, 100.625); err != nil || noFly != "" {
+		t.Fatalf("breach of a zone switched off: %q %v", noFly, err)
 	}
 	want.Name, want.Kind, want.Geom = "ใหม่", geo.KindAllow, square
 	if got, err := store.Update(ctx, noFly.ID, geo.Edit{Name: &want.Name, Kind: &want.Kind, Geom: &square}); err != nil || !reflect.DeepEqual(got, want) {

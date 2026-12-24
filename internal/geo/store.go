@@ -49,6 +49,19 @@ func (s *Store) Delete(ctx context.Context, id string) (Zone, error) {
 	return s.one(ctx, `DELETE FROM zone WHERE id = $1::uuid AND workspace_id = $2 RETURNING `+columns, id, s.workspaceID)
 }
 
+// Breach tells whether flying at a point breaks the active zones: the no-fly
+// zone it is in ("" = none), and whether it is outside every allowed one.
+// With no allowed zone drawn, nothing is outside.
+func (s *Store) Breach(ctx context.Context, lat, lng float64) (noFly string, outside bool, err error) {
+	err = s.pool.QueryRow(ctx, `
+		WITH z AS (SELECT id, name, kind, ST_Covers(geom, ST_SetSRID(ST_MakePoint($3, $2), 4326)) AS inside
+			FROM zone WHERE workspace_id = $1 AND active)
+		SELECT coalesce((SELECT name FROM z WHERE kind = 'nofly' AND inside ORDER BY name, id LIMIT 1), ''),
+			coalesce((SELECT NOT bool_or(inside) FROM z WHERE kind = 'allow'), false)`,
+		s.workspaceID, lat, lng).Scan(&noFly, &outside)
+	return noFly, outside, err
+}
+
 func (s *Store) one(ctx context.Context, sql string, args ...any) (Zone, error) {
 	rows, err := s.pool.Query(ctx, sql, args...)
 	if err != nil {

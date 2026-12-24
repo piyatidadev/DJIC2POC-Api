@@ -740,7 +740,7 @@ paths:
 
   /alerts:
     get:
-      summary: Device alerts (HMS alarms, return to home, stick control lost), newest first
+      summary: Device alerts (HMS alarms, return to home, stick control lost, flying in a no-fly zone or outside the allowed ones), newest first
       description: "Keyset paging: pass `next_cursor` back as `cursor`."
       parameters:
         - { name: level, in: query, description: "0 notice, 1 caution, 2 warning", schema: { type: integer, enum: [0, 1, 2] } }

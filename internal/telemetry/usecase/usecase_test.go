@@ -322,3 +322,29 @@ func TestSnapshotFiltersSuspended(t *testing.T) {
 		t.Fatalf("snapshot %+v", got)
 	}
 }
+
+type fakeFixes struct{ got []string }
+
+func (f *fakeFixes) OnFix(_ context.Context, sn string, lat, lng float64, _ time.Time) error {
+	f.got = append(f.got, fmt.Sprint(sn, lat, lng))
+	return errors.New("only logged")
+}
+
+func TestFixesOnlyWhileFlying(t *testing.T) {
+	e, f := newEnv(), &fakeFixes{}
+	e.svc.Fixes = f
+	e.osd(acSN, acOSD(14, 100, 0, domain.ModeStandby))
+	e.osd(rcSN, acOSD(14, 100, 50, domain.ModeManual))
+	e.now = e.now.Add(time.Second)
+	e.osd(acSN, acOSD(0, 0, 50, domain.ModeManual)) // no GPS yet
+	if len(f.got) != 0 {
+		t.Fatalf("%v", f.got)
+	}
+	for range 10 { // 5 Hz for 2 seconds
+		e.osd(acSN, acOSD(14, 100, 50, domain.ModeManual))
+		e.now = e.now.Add(200 * time.Millisecond)
+	}
+	if len(f.got) != 2 || f.got[0] != fmt.Sprint(acSN, 14.0, 100.0) {
+		t.Fatalf("%v", f.got)
+	}
+}
