@@ -1,5 +1,5 @@
 // Command c2-server is the DJI C2 POC backend: config → modules → HTTP.
-// Modules: auth, audit, fleet (with MQTT), media; the others come in later sprints.
+// Modules: auth, audit, fleet (with MQTT), media, geo; the others come in later sprints.
 package main
 
 import (
@@ -29,6 +29,8 @@ import (
 	fleethandler "gitlab.com/djic2poc/djic2poc-api/internal/fleet/handler"
 	fleetrepo "gitlab.com/djic2poc/djic2poc-api/internal/fleet/repository"
 	fleetusecase "gitlab.com/djic2poc/djic2poc-api/internal/fleet/usecase"
+	"gitlab.com/djic2poc/djic2poc-api/internal/geo"
+	geohandler "gitlab.com/djic2poc/djic2poc-api/internal/geo/handler"
 	"gitlab.com/djic2poc/djic2poc-api/internal/platform/config"
 	"gitlab.com/djic2poc/djic2poc-api/internal/platform/db"
 	"gitlab.com/djic2poc/djic2poc-api/internal/platform/httpx"
@@ -146,6 +148,7 @@ func run(cfg config.Config, log zerolog.Logger) error {
 	api := app.Group("/api/v1")
 	authhandler.New(authSvc, issuer, cfg.CookieSecure).Register(api)
 	audithandler.New(auditRec, issuer).Register(api)
+	geohandler.New(geo.NewStore(pool, cfg.WorkspaceID), auditRec, issuer, log).Register(api)
 	fleetHTTP := fleethandler.New(fleetSvc, issuer)
 	fleetHTTP.Register(api)
 	// Pilot 2 paths follow the DJI documentation, outside /api/v1.

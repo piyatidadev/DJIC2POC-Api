@@ -1,0 +1,66 @@
+package geo
+
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const columns = `id::text, name, kind, ST_AsGeoJSON(geom)::jsonb, active`
+
+type Store struct {
+	pool        *pgxpool.Pool
+	workspaceID string
+}
+
+func NewStore(pool *pgxpool.Pool, workspaceID string) *Store {
+	return &Store{pool: pool, workspaceID: workspaceID}
+}
+
+// List returns every zone of the workspace, active or not, allowed areas first.
+func (s *Store) List(ctx context.Context) ([]Zone, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+columns+` FROM zone
+		WHERE workspace_id = $1 ORDER BY kind, name, id`, s.workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Zone])
+}
+
+// Create stores a new, active zone.
+func (s *Store) Create(ctx context.Context, name, kind string, geom Polygon, userID string) (Zone, error) {
+	return s.one(ctx, `INSERT INTO zone (workspace_id, name, kind, geom, created_by)
+		VALUES ($1, $2, $3, ST_GeomFromGeoJSON($4::jsonb), $5::uuid) RETURNING `+columns,
+		s.workspaceID, name, kind, geom, userID)
+}
+
+func (s *Store) Update(ctx context.Context, id string, e Edit) (Zone, error) {
+	return s.one(ctx, `UPDATE zone SET name = coalesce($3, name), kind = coalesce($4, kind),
+		geom = coalesce(ST_GeomFromGeoJSON($5::jsonb), geom), active = coalesce($6, active), updated_at = now()
+		WHERE id = $1::uuid AND workspace_id = $2 RETURNING `+columns,
+		id, s.workspaceID, e.Name, e.Kind, e.Geom, e.Active)
+}
+
+// Delete returns the zone it removed.
+func (s *Store) Delete(ctx context.Context, id string) (Zone, error) {
+	return s.one(ctx, `DELETE FROM zone WHERE id = $1::uuid AND workspace_id = $2 RETURNING `+columns, id, s.workspaceID)
+}
+
+func (s *Store) one(ctx context.Context, sql string, args ...any) (Zone, error) {
+	rows, err := s.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return Zone{}, err
+	}
+	z, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Zone])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Zone{}, ErrNotFound
+	}
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.ConstraintName == "zone_geom_valid" {
+		return Zone{}, ErrShape
+	}
+	return z, err
+}

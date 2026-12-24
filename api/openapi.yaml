@@ -721,7 +721,7 @@ paths:
         - { name: from, in: query, description: "ts >= from (RFC 3339)", schema: { type: string, format: date-time } }
         - { name: to, in: query, description: "ts < to (RFC 3339)", schema: { type: string, format: date-time } }
         - { name: user, in: query, description: "exact username, any case; also finds names tried in failed logins", schema: { type: string } }
-        - { name: type, in: query, description: "module of the action; `denied` = failed or locked logins, reused refresh tokens and failed binds", schema: { type: string, enum: [auth, user, fleet, denied] } }
+        - { name: type, in: query, description: "module of the action; `denied` = failed or locked logins, reused refresh tokens and failed binds", schema: { type: string, enum: [auth, user, fleet, zone, denied] } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
         - { name: cursor, in: query, schema: { type: string } }
       responses:
@@ -738,6 +738,65 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
 
+  /zones:
+    get:
+      summary: Flight zones, active or not (admin)
+      responses:
+        "200":
+          description: Every zone, allowed areas first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Zone" } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      summary: Add a zone (admin); it starts active
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf: [{ $ref: "#/components/schemas/ZoneEdit" }]
+              required: [name, kind, geom]
+      responses:
+        "201":
+          description: Created
+          content: { application/json: { schema: { $ref: "#/components/schemas/Zone" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /zones/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      summary: Rename, redraw, switch on or off (admin); fields left out keep their value
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf: [{ $ref: "#/components/schemas/ZoneEdit" }]
+              minProperties: 1
+      responses:
+        "200":
+          description: The zone after the change
+          content: { application/json: { schema: { $ref: "#/components/schemas/Zone" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Delete a zone (admin); its last shape stays in the audit log
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -745,6 +804,37 @@ components:
     pilotToken: { type: apiKey, in: header, name: X-Auth-Token }
 
   schemas:
+    ZonePolygon:
+      type: object
+      description: GeoJSON Polygon with one closed ring of 3 to 500 corners that does not cross itself
+      required: [type, coordinates]
+      properties:
+        type: { type: string, const: Polygon }
+        coordinates:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items:
+            type: array
+            minItems: 4
+            maxItems: 501
+            items: { type: array, description: "[lng, lat]", minItems: 2, maxItems: 2, items: { type: number } }
+    ZoneEdit:
+      type: object
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        kind: { type: string, enum: [allow, nofly] }
+        geom: { $ref: "#/components/schemas/ZonePolygon" }
+        active: { type: boolean, description: ignored when creating }
+    Zone:
+      type: object
+      required: [id, name, kind, geom, active]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        kind: { type: string, enum: [allow, nofly] }
+        geom: { $ref: "#/components/schemas/ZonePolygon" }
+        active: { type: boolean }
     AuditEntry:
       type: object
       required: [id, ts, username, action, target, detail, ip]

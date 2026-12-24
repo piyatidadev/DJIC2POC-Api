@@ -36,6 +36,13 @@ const (
 	ActionDeviceUpdate     = "fleet.device_update"
 )
 
+// Actions written by the geo module.
+const (
+	ActionZoneCreate = "zone.create"
+	ActionZoneUpdate = "zone.update"
+	ActionZoneDelete = "zone.delete"
+)
+
 type Entry struct {
 	UserID   string // empty when unknown (e.g. failed login)
 	Username string
