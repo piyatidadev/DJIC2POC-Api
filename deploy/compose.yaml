@@ -6,7 +6,7 @@
 #   docker compose -f deploy/compose.yaml --env-file deploy/.env up -d
 #
 # Services: traefik, postgres (PostGIS), redis, mosquitto, minio (+ minio-init),
-# c2-server, web. SRS and coturn join as their modules land.
+# srs, c2-server, web.
 
 name: dji-c2
 
@@ -152,6 +152,29 @@ services:
         mc admin policy attach c2 c2-server --user c2-server 2>/dev/null || true
         echo "minio-init: buckets and user c2-server ready"
 
+  # Live video: RTMP in from Pilot 2, WebRTC / HTTP-FLV / HLS out. Browsers
+  # reach WHEP, FLV and HLS through Traefik; WebRTC media comes straight from
+  # :8000/udp. Every publish and play is checked by c2-server (hooks).
+  srs:
+    <<: *restart
+    image: ossrs/srs:5
+    command: ["./objs/srs", "-c", "conf/c2.conf"]
+    environment:
+      # Address browsers send WebRTC media to. Firefox needs an IP, not a name.
+      SRS_RTC_SERVER_CANDIDATE: ${SRS_CANDIDATE:-${C2_PUBLIC_HOST}}
+      SRS_VHOST_HTTP_HOOKS_ENABLED: "on"
+      SRS_VHOST_HTTP_HOOKS_ON_PUBLISH: ${SRS_HOOK_ORIGIN:-http://c2-server:8080}/internal/srs
+      SRS_VHOST_HTTP_HOOKS_ON_UNPUBLISH: ${SRS_HOOK_ORIGIN:-http://c2-server:8080}/internal/srs
+      SRS_VHOST_HTTP_HOOKS_ON_PLAY: ${SRS_HOOK_ORIGIN:-http://c2-server:8080}/internal/srs
+    volumes:
+      - ./srs/srs.conf:/usr/local/srs/conf/c2.conf:ro
+    ports:
+      - "1935:1935"       # RTMP from the remote controllers
+      - "8000:8000/udp"   # WebRTC media to browsers
+    networks: [edge]
+    deploy:
+      resources: { limits: { cpus: "1", memory: 1G } }
+
   c2-server:
     <<: *restart
     image: ${C2_SERVER_IMAGE:-registry.gitlab.com/djic2poc/djic2poc-api/c2-server}:${C2_SERVER_TAG:-latest}
@@ -188,6 +211,8 @@ services:
       # https://C2_PUBLIC_HOST:9000.
       MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:-}
       MEDIA_LOCAL_TZ: ${MEDIA_LOCAL_TZ:-Asia/Bangkok}
+      # Where Pilot 2 pushes live video; empty = rtmp://C2_PUBLIC_HOST:1935/live.
+      SRS_RTMP_PUBLIC: ${SRS_RTMP_PUBLIC:-}
     secrets: [postgres_password, jwt_key, bootstrap_admin_password, mqtt_admin_password, minio_c2_password]
     networks: [edge, internal]
     depends_on:

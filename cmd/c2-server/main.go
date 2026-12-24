@@ -1,5 +1,5 @@
 // Command c2-server is the DJI C2 POC backend: config → modules → HTTP.
-// Modules: auth, audit, fleet (with MQTT), telemetry, events, media, geo; the others come in later sprints.
+// Modules: auth, audit, fleet (with MQTT), telemetry, events, live, media, geo; the others come in later sprints.
 package main
 
 import (
@@ -33,6 +33,9 @@ import (
 	fleetusecase "gitlab.com/djic2poc/djic2poc-api/internal/fleet/usecase"
 	"gitlab.com/djic2poc/djic2poc-api/internal/geo"
 	geohandler "gitlab.com/djic2poc/djic2poc-api/internal/geo/handler"
+	"gitlab.com/djic2poc/djic2poc-api/internal/live"
+	livehandler "gitlab.com/djic2poc/djic2poc-api/internal/live/handler"
+	"gitlab.com/djic2poc/djic2poc-api/internal/mqttbridge"
 	"gitlab.com/djic2poc/djic2poc-api/internal/platform/config"
 	"gitlab.com/djic2poc/djic2poc-api/internal/platform/db"
 	"gitlab.com/djic2poc/djic2poc-api/internal/platform/httpx"
@@ -116,7 +119,19 @@ func run(cfg config.Config, log zerolog.Logger) error {
 	go fleetCleanupLoop(ctx, log, fleetSvc)
 	alerts := events.NewStore(pool, cfg.WorkspaceID)
 	eventSvc := events.New(fleetDevices{fleetSvc}, alerts, log)
-	tele, err := startTelemetry(ctx, log, pool, rdb, mq, fleetSvc, cfg.WorkspaceID, eventSvc.OnEvent)
+	liveDeps := live.Deps{
+		Rows: live.NewStore(pool, cfg.WorkspaceID), Capacities: live.NewRedisCapacities(rdb),
+		Devices: fleetDevices{fleetSvc}, RTMPURL: cfg.RTMPPublicURL, Key: cfg.JWTKey, Log: log,
+	}
+	if mq != nil { // a nil *Client in the interface would not compare equal to nil
+		liveDeps.MQTT = mq
+	}
+	liveSvc := live.New(liveDeps)
+	tele, err := startTelemetry(ctx, log, pool, rdb, mq, fleetSvc, cfg.WorkspaceID, map[mqttbridge.Kind]mqttbridge.Sink{
+		mqttbridge.KindEvents:        eventSvc.OnEvent,
+		mqttbridge.KindState:         liveSvc.OnState,
+		mqttbridge.KindServicesReply: liveSvc.OnReply,
+	})
 	if err != nil {
 		return err
 	}
@@ -154,6 +169,9 @@ func run(cfg config.Config, log zerolog.Logger) error {
 	audithandler.New(auditRec, issuer).Register(api)
 	eventshandler.New(alerts, auditRec, issuer, log).Register(api)
 	geohandler.New(geo.NewStore(pool, cfg.WorkspaceID), auditRec, issuer, log).Register(api)
+	liveHTTP := livehandler.New(liveSvc, auditRec, issuer, log)
+	liveHTTP.Register(api)
+	liveHTTP.RegisterHook(app)
 	fleetHTTP := fleethandler.New(fleetSvc, issuer)
 	fleetHTTP.Register(api)
 	// Pilot 2 paths follow the DJI documentation, outside /api/v1.

@@ -721,7 +721,7 @@ paths:
         - { name: from, in: query, description: "ts >= from (RFC 3339)", schema: { type: string, format: date-time } }
         - { name: to, in: query, description: "ts < to (RFC 3339)", schema: { type: string, format: date-time } }
         - { name: user, in: query, description: "exact username, any case; also finds names tried in failed logins", schema: { type: string } }
-        - { name: type, in: query, description: "module of the action; `denied` = failed or locked logins, reused refresh tokens and failed binds", schema: { type: string, enum: [auth, user, fleet, alert, zone, denied] } }
+        - { name: type, in: query, description: "module of the action; `denied` = failed or locked logins, reused refresh tokens and failed binds", schema: { type: string, enum: [auth, user, fleet, alert, zone, live, denied] } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
         - { name: cursor, in: query, schema: { type: string } }
       responses:
@@ -769,6 +769,78 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+
+  /live/streams:
+    get:
+      summary: Running live video of approved aircraft
+      responses:
+        "200":
+          description: Oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/LiveStream" } }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /live/streams/{id}/play:
+    post:
+      summary: Addresses to watch a stream that is `live`
+      description: "Paths on the web origin, served by SRS. Their token must be used within 5 minutes; playback that has started goes on."
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: One path per protocol
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [whep, flv, hls]
+                properties:
+                  whep: { type: string, description: "WebRTC: POST the SDP offer here" }
+                  flv: { type: string, description: HTTP-FLV }
+                  hls: { type: string, description: HLS playlist }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /devices/{sn}/live/start:
+    post:
+      summary: Ask the controller to send the aircraft's main camera (operator)
+      description: "Sends `live_start_push` (RTMP) and waits up to 10 s for the reply. Replaces the aircraft's running stream."
+      parameters:
+        - { name: sn, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                quality: { type: integer, enum: [0, 1, 2, 3, 4], default: 3, description: "0 adaptive, 1 540p, 2 SD 720p, 3 HD 720p, 4 1080p" }
+      responses:
+        "201":
+          description: Accepted; the stream turns `live` when the picture reaches SRS
+          content: { application/json: { schema: { $ref: "#/components/schemas/LiveStream" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /devices/{sn}/live/stop:
+    post:
+      summary: Stop the aircraft's live video (operator), `live_stop_push`
+      parameters:
+        - { name: sn, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Stopped }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
 
   /zones:
     get:
@@ -879,6 +951,17 @@ components:
         message: { type: string }
         ack_by: { type: [string, "null"], description: username }
         ack_at: { type: [string, "null"], format: date-time }
+    LiveStream:
+      type: object
+      required: [id, aircraft_sn, video_id, quality, status, started_by, started_at]
+      properties:
+        id: { type: string, format: uuid }
+        aircraft_sn: { type: string }
+        video_id: { type: string, examples: [1581F6Q8D24A900B21/99-0-0/normal-0] }
+        quality: { type: integer, enum: [0, 1, 2, 3, 4] }
+        status: { type: string, enum: [starting, live] }
+        started_by: { type: string, description: username }
+        started_at: { type: string, format: date-time }
     AuditEntry:
       type: object
       required: [id, ts, username, action, target, detail, ip]

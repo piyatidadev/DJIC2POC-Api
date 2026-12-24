@@ -26,8 +26,10 @@ foreach ($line in Get-Content 'deploy/.env.dev') {
 }
 
 if (-not $NoDocker) {
+    # SRS asks the c2-server on this machine, not the container.
+    Set-DefaultEnv 'SRS_HOOK_ORIGIN' 'http://host.docker.internal:8080'
     docker volume create dji-c2_pgdata | Out-Null   # no-op if it exists
-    docker compose -f Docker-compose.yaml up -d postgres redis mosquitto minio minio-init
+    docker compose -f Docker-compose.yaml up -d postgres redis mosquitto minio minio-init srs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     # Traefik publishes Mosquitto on localhost:1883 and MinIO on :9000; --no-deps keeps it from
     # starting the containerised c2-server and web.

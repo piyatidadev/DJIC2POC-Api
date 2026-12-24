@@ -33,9 +33,10 @@ type telemetryModule struct {
 }
 
 // startTelemetry wires the module. Without a broker (MQTT_URL empty) the
-// WebSocket still works but nothing arrives on it.
+// WebSocket still works but nothing arrives on it. sinks are the other
+// modules that listen on the same bridge.
 func startTelemetry(ctx context.Context, log zerolog.Logger, pool *pgxpool.Pool, rdb *redis.Client,
-	mq *mqttx.Client, fleet *fleetusecase.Service, workspaceID string, onEvent mqttbridge.Sink,
+	mq *mqttx.Client, fleet *fleetusecase.Service, workspaceID string, sinks map[mqttbridge.Kind]mqttbridge.Sink,
 ) (*telemetryModule, error) {
 	h := hub.New(256)
 	svc := teleusecase.New(teleusecase.Deps{
@@ -48,7 +49,9 @@ func startTelemetry(ctx context.Context, log zerolog.Logger, pool *pgxpool.Pool,
 	if mq != nil {
 		br := mqttbridge.New(mq, log, mqttbridge.Options{})
 		br.Handle(mqttbridge.KindOSD, svc.OnOSD)
-		br.Handle(mqttbridge.KindEvents, onEvent)
+		for k, s := range sinks {
+			br.Handle(k, s)
+		}
 		if err := br.Start(ctx); err != nil {
 			return nil, err
 		}

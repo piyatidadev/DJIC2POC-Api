@@ -68,6 +68,8 @@ type Config struct {
 	PlatformName  string // shown in Pilot 2's cloud service screen
 	WorkspaceName string
 
+	RTMPPublicURL string // where Pilot 2 pushes live video (SRS), e.g. rtmp://host:1935/live
+
 	// Media (MinIO). MinIOURL empty turns uploads off: the photos page
 	// still lists what is stored, without images.
 	MinIOURL       string // how c2-server reaches MinIO, e.g. http://minio:9000
@@ -117,6 +119,7 @@ func Load() (Config, error) {
 	}
 	c.MQTTPublicURL = env("MQTT_PUBLIC_URL", "ssl://"+c.PublicHost+":8883")
 	c.PublicURL = strings.TrimRight(env("C2_PUBLIC_URL", "https://"+c.PublicHost), "/")
+	c.RTMPPublicURL = strings.TrimRight(env("SRS_RTMP_PUBLIC", "rtmp://"+c.PublicHost+":1935/live"), "/")
 	c.MinIOPublicURL = strings.TrimRight(env("MINIO_PUBLIC_URL", "https://"+c.PublicHost+":9000"), "/")
 	var errs []error
 	var err error

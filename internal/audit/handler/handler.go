@@ -45,7 +45,7 @@ func (h *Handler) search(c *fiber.Ctx) error {
 		Limit:    limitDefault,
 	}
 	if !audit.ValidType(f.Type) {
-		return domain.ErrInvalid("type ต้องเป็น auth, user, fleet, alert, zone หรือ denied")
+		return domain.ErrInvalid("type ต้องเป็น auth, user, fleet, alert, zone, live หรือ denied")
 	}
 	var err error
 	if f.From, err = parseTime(c, "from"); err != nil {

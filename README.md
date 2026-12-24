@@ -13,7 +13,8 @@ Design reference: `DJI_C2_POC_design.html` (14 Dec 2026).
 | platform (config, log, PostgreSQL, Redis, migrations) | Pilot H5 page (client) |
 | auth: login, refresh rotation, logout, `/me`, user admin, lockout | mqttbridge, c2-sim |
 | append-only `audit_log`: writes and `GET /audit` (admin) | telemetry on the map |
-| fleet: pairing codes, bind, update_topo, approve/reject/suspend, MQTT users | SRS service |
+| fleet: pairing codes, bind, update_topo, approve/reject/suspend, MQTT users | live: DVR recordings, lens switching |
+| live: open and close video (RTMP into SRS), stream keys and play tokens; WebRTC, HTTP-FLV, HLS out | |
 | geo: flight zones (allowed, no-fly), `/zones` (admin); nothing checks them until click-to-fly | |
 | events: HMS alarms and other device events, `GET /alerts`, acknowledge | |
 | telemetry: live status, flights, `GET /flights` and `/flights/{id}/track` | |
@@ -37,6 +38,8 @@ internal/telemetry/   osd to live status, flights and tracks; WebSocket and
                       flight history (web)
 internal/events/       device events (HMS, return home, stick control lost) to
                       hms_event; handler (web: list, acknowledge)
+internal/live/         live video: commands to the controller, SRS hooks,
+                      play tokens; handler (web + SRS)
 internal/geo/          flight zones, GeoJSON to PostGIS; handler (web, admin)
 internal/audit/       append-only audit writer, search; handler (web, admin)
 migrations/           SQL, embedded in the binary, applied on start
@@ -80,7 +83,7 @@ keep it; only `docker volume rm dji-c2_pgdata` deletes it.
 
 The dev stack uses fixed, committed values from `deploy/.env.dev` and
 `deploy/dev-secrets/`, so it needs no setup. Ports 80, 1883 (MQTT for a
-remote controller on the LAN), 9000 (MinIO S3) and 127.0.0.1:3434 / 6379 must be free. To
+remote controller on the LAN), 1935 (RTMP), 8000/udp (WebRTC), 9000 (MinIO S3) and 127.0.0.1:3434 / 6379 must be free. To
 bind a real controller, set `MQTT_PUBLIC_URL` and `C2_PUBLIC_URL` in
 `deploy/.env.dev` to this PC's LAN IP.
 
@@ -202,6 +205,32 @@ quay.io repositories are gone), so compose uses Chainguard's build,
 `cgr.dev/chainguard/minio:latest`, for both `minio` and `minio-init`. Set
 `MINIO_IMAGE` to pin a digest or use another MinIO build.
 
+## Live video
+
+Doc: ภาพสด. SRS 5 (`deploy/srs/srs.conf`) takes RTMP and serves it three ways.
+
+1. Pilot 2 reports its cameras in `state` (`live_capacity`); c2-server keeps
+   the last one per controller in Redis.
+2. An operator calls `POST /api/v1/devices/{sn}/live/start`. c2-server makes a
+   new stream id and key and sends `live_start_push` with
+   `SRS_RTMP_PUBLIC/{id}?key=…` for the main camera, then waits up to 10 s for
+   `services_reply`.
+3. SRS asks `POST /internal/srs` (its `http_hooks`; not routed by Traefik) on
+   every publish and play. A right key turns the stream `live`; after a link
+   drop it is `starting` again and the same key still works.
+4. The web page asks `POST /api/v1/live/streams/{id}/play` for the WHEP,
+   HTTP-FLV and HLS paths. Their token is checked when playback starts and
+   lasts 5 minutes. HLS `.ts` files are not checked by SRS: only the random
+   stream id in their name protects them.
+
+To see it without a drone, let `c2-sim` send a test picture. It needs FFmpeg;
+the one in the SRS container will do:
+
+```sh
+go run ./cmd/c2-sim -api http://localhost -mqtt tcp://localhost:1883 -admin admin:admindev1234 \
+  -ffmpeg "docker exec -i dji-c2-srs-1 ./objs/ffmpeg/bin/ffmpeg"
+```
+
 ## Configuration
 
 | Variable | Default | |
@@ -233,6 +262,8 @@ quay.io repositories are gone), so compose uses Chainguard's build,
 | `MEDIA_BUCKET` / `THUMB_BUCKET` | `c2-media` / `c2-thumbs` | |
 | `MEDIA_KEEP_DAYS` | `365` | |
 | `MEDIA_STS_TTL` / `MEDIA_URL_TTL` | `1h` / `30m` | Pilot upload keys (15m–12h) / presigned links |
+| `SRS_RTMP_PUBLIC` | `rtmp://C2_PUBLIC_HOST:1935/live` | where Pilot 2 pushes live video |
+| `SRS_CANDIDATE` | `C2_PUBLIC_HOST` | compose only: address browsers send WebRTC to; use an IP for Firefox |
 | `MEDIA_LOCAL_TZ` | `Asia/Bangkok` | zone of Pilot times without one |
 
 Every secret `X` can be given as `X_FILE` (Docker secret) or, in dev, `X`.

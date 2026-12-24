@@ -39,6 +39,12 @@ const (
 // Actions written by the events module.
 const ActionAlertAck = "alert.ack"
 
+// Actions written by the live module.
+const (
+	ActionLiveStart = "live.start"
+	ActionLiveStop  = "live.stop"
+)
+
 // Actions written by the geo module.
 const (
 	ActionZoneCreate = "zone.create"

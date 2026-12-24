@@ -9,6 +9,8 @@
 //  4. flies a loop again and again: ground → takeoff → circle → RTH → landing,
 //     publishing osd for the aircraft (and the controller) on thing/product/{sn}/osd,
 //     an HMS alarm at takeoff and return_home_info on the way back
+//  5. answers live_start_push / live_stop_push by sending a test picture with
+//     FFmpeg to the RTMP address it was given (-ffmpeg)
 //
 // Quick start against the dev stack (creates its own auto-approve code):
 //
@@ -55,6 +57,7 @@ func main() {
 	flag.Float64Var(&o.Hz, "hz", 2, "aircraft osd messages per second")
 	flag.DurationVar(&o.Ground, "ground", 40*time.Second, "time on the ground between flights (≥30 s closes the flight)")
 	flag.IntVar(&o.Loops, "loops", 0, "flights per pair, 0 = until stopped")
+	flag.StringVar(&o.FFmpeg, "ffmpeg", "ffmpeg", "FFmpeg command that sends the live test picture, e.g. \"docker exec -i dji-c2-srs-1 ./objs/ffmpeg/bin/ffmpeg\"")
 	flag.BoolVar(&o.Debug, "v", false, "log every message")
 	flag.Parse()
 
@@ -78,6 +81,7 @@ type options struct {
 	Hz                            float64
 	Ground                        time.Duration
 	Loops                         int
+	FFmpeg                        string
 	Debug                         bool
 }
 
@@ -172,6 +176,9 @@ func runPair(ctx context.Context, o options, idx int, p *pairState, st *state, a
 	defer g.close()
 	if err := g.sendTopo(ctx, true); err != nil {
 		return err
+	}
+	if err := g.sendLiveCapacity(ctx); err != nil {
+		log.Warn("publish live_capacity", "err", err)
 	}
 	if api.access != "" {
 		// An auto-approve code activates both devices; this only matters

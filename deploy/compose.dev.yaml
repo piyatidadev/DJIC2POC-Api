@@ -37,6 +37,10 @@ services:
     networks: [edge, internal, devhost]
     ports: ["127.0.0.1:9001:9001"]
 
+  srs:
+    # So the hooks reach a c2-server started by scripts/run-local (Linux needs this).
+    extra_hosts: ["host.docker.internal:host-gateway"]
+
   c2-server:
     build:
       context: ..

@@ -20,10 +20,11 @@ type gateway struct {
 	o       options
 	log     *slog.Logger
 	replies chan string // tid of each status_reply
+	video   *video
 }
 
 func connectGateway(ctx context.Context, broker string, p *pairState, o options, log *slog.Logger) (*gateway, error) {
-	g := &gateway{p: p, o: o, log: log, replies: make(chan string, 8)}
+	g := &gateway{p: p, o: o, log: log, replies: make(chan string, 8), video: &video{ctx: ctx, o: o, log: log}}
 	opts := mqtt.NewClientOptions().
 		AddBroker(broker).
 		SetClientID(p.RCSN). // Pilot 2 uses the SN as client id
@@ -45,6 +46,7 @@ func connectGateway(ctx context.Context, broker string, p *pairState, o options,
 				default:
 				}
 			})
+			c.Subscribe("thing/product/"+p.RCSN+"/services", 1, func(_ mqtt.Client, m mqtt.Message) { g.onService(ctx, m.Payload()) })
 		}).
 		SetConnectionLostHandler(func(_ mqtt.Client, err error) {
 			// Mosquitto drops a client whose ACLs change (first update_topo
@@ -66,7 +68,10 @@ func connectGateway(ctx context.Context, broker string, p *pairState, o options,
 	return g, nil
 }
 
-func (g *gateway) close() { g.c.Disconnect(500) }
+func (g *gateway) close() {
+	g.video.stop()
+	g.c.Disconnect(500)
+}
 
 func (g *gateway) publish(ctx context.Context, topic string, v any) error {
 	b, err := json.Marshal(v)

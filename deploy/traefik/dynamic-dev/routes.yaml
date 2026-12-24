@@ -12,6 +12,19 @@ http:
       service: web
       priority: 1
 
+    # Live video from SRS. Only watching is routed: no WHIP, no SRS API. SRS
+    # asks c2-server about the token in the query.
+    whep:
+      rule: "Path(`/rtc/v1/whep/`)"
+      entryPoints: [web]
+      service: srs-api
+      priority: 100
+    live:
+      rule: "PathRegexp(`^/live/[^/]+[.](flv|m3u8|ts)$`)"
+      entryPoints: [web]
+      service: srs-http
+      priority: 100
+
     # MinIO S3 on its own port: Pilot 2 uploads with STS keys, browsers open
     # presigned photo links (signed for this host:port, so the Host header
     # must reach MinIO unchanged).
@@ -27,6 +40,12 @@ http:
     web:
       loadBalancer:
         servers: [{ url: "http://web:3000" }]
+    srs-api:
+      loadBalancer:
+        servers: [{ url: "http://srs:1985" }]
+    srs-http:
+      loadBalancer:
+        servers: [{ url: "http://srs:8080" }]
     minio:
       loadBalancer:
         servers: [{ url: "http://minio:9000" }]
