@@ -25,7 +25,7 @@ var deniedActions = []string{ActionLoginFailed, ActionLoginLocked, ActionRefresh
 
 func ValidType(t string) bool {
 	switch t {
-	case "", "auth", "user", "fleet", "zone", TypeDenied:
+	case "", "auth", "user", "fleet", "alert", "zone", TypeDenied:
 		return true
 	}
 	return false

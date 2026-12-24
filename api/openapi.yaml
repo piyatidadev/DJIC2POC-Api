@@ -721,7 +721,7 @@ paths:
         - { name: from, in: query, description: "ts >= from (RFC 3339)", schema: { type: string, format: date-time } }
         - { name: to, in: query, description: "ts < to (RFC 3339)", schema: { type: string, format: date-time } }
         - { name: user, in: query, description: "exact username, any case; also finds names tried in failed logins", schema: { type: string } }
-        - { name: type, in: query, description: "module of the action; `denied` = failed or locked logins, reused refresh tokens and failed binds", schema: { type: string, enum: [auth, user, fleet, zone, denied] } }
+        - { name: type, in: query, description: "module of the action; `denied` = failed or locked logins, reused refresh tokens and failed binds", schema: { type: string, enum: [auth, user, fleet, alert, zone, denied] } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
         - { name: cursor, in: query, schema: { type: string } }
       responses:
@@ -737,6 +737,38 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+
+  /alerts:
+    get:
+      summary: Device alerts (HMS alarms, return to home, stick control lost), newest first
+      description: "Keyset paging: pass `next_cursor` back as `cursor`."
+      parameters:
+        - { name: level, in: query, description: "0 notice, 1 caution, 2 warning", schema: { type: integer, enum: [0, 1, 2] } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: One page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Alert" } }
+                  next_cursor: { type: [string, "null"] }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /alerts/{id}/ack:
+    post:
+      summary: Acknowledge an alert (operator); again on the same alert changes nothing
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        "204": { description: Acknowledged }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 
   /zones:
     get:
@@ -835,6 +867,18 @@ components:
         kind: { type: string, enum: [allow, nofly] }
         geom: { $ref: "#/components/schemas/ZonePolygon" }
         active: { type: boolean }
+    Alert:
+      type: object
+      required: [id, ts, sn, level, code, message, ack_by, ack_at]
+      properties:
+        id: { type: integer, format: int64 }
+        ts: { type: string, format: date-time }
+        sn: { type: string }
+        level: { type: integer, enum: [0, 1, 2], description: "0 notice, 1 caution, 2 warning" }
+        code: { type: string, description: DJI alarm code or the event method, examples: ["0x16100083", return_home_info] }
+        message: { type: string }
+        ack_by: { type: [string, "null"], description: username }
+        ack_at: { type: [string, "null"], format: date-time }
     AuditEntry:
       type: object
       required: [id, ts, username, action, target, detail, ip]

@@ -152,6 +152,33 @@ func (g *gateway) sendTopo(ctx context.Context, withAircraft bool) error {
 	return fmt.Errorf("update_topo: no status_reply (is c2-server connected to the same broker?)")
 }
 
+// publishEvent sends one events message; Pilot 2 reports the aircraft's events
+// on the controller's topic.
+func (g *gateway) publishEvent(ctx context.Context, method string, data map[string]any) error {
+	return g.publish(ctx, "thing/product/"+g.p.RCSN+"/events", map[string]any{
+		"tid": uuid.NewString(), "bid": uuid.NewString(), "timestamp": time.Now().UnixMilli(),
+		"gateway": g.p.RCSN, "method": method, "data": data,
+	})
+}
+
+// phaseEvents sends an HMS alarm that is on from takeoff until the return
+// home, and the return itself.
+func (g *gateway) phaseEvents(ctx context.Context, p phase) error {
+	switch p {
+	case phaseTakeoff:
+		return g.publishEvent(ctx, "hms", map[string]any{"list": []map[string]any{{
+			"code": "0x16100083", "device_type": g.o.Model, "level": 2, "module": 3, "in_the_sky": 1, "imminent": 1,
+			"args": map[string]any{"component_index": 0, "sensor_index": 0},
+		}}})
+	case phaseRTH:
+		if err := g.publishEvent(ctx, "hms", map[string]any{"list": []any{}}); err != nil {
+			return err
+		}
+		return g.publishEvent(ctx, "return_home_info", map[string]any{"planned_path_points": []any{}, "last_point_type": 0})
+	}
+	return nil
+}
+
 // publishOSD sends one osd message for sn with this controller as gateway.
 func (g *gateway) publishOSD(ctx context.Context, sn string, data map[string]any) error {
 	return g.publish(ctx, "thing/product/"+sn+"/osd", map[string]any{

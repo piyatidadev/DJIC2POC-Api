@@ -7,7 +7,8 @@
 //  2. connects to Mosquitto with the MQTT login from the answer
 //  3. publishes update_topo on sys/product/{rc}/status and waits for status_reply
 //  4. flies a loop again and again: ground → takeoff → circle → RTH → landing,
-//     publishing osd for the aircraft (and the controller) on thing/product/{sn}/osd
+//     publishing osd for the aircraft (and the controller) on thing/product/{sn}/osd,
+//     an HMS alarm at takeoff and return_home_info on the way back
 //
 // Quick start against the dev stack (creates its own auto-approve code):
 //
@@ -209,6 +210,9 @@ func runPair(ctx context.Context, o options, idx int, p *pairState, st *state, a
 		}
 		if f.phaseChanged {
 			log.Info("phase", "phase", f.phase.String(), "flight", f.flights)
+			if err := g.phaseEvents(ctx, f.phase); err != nil {
+				log.Warn("publish event", "err", err)
+			}
 			if f.phase == phaseGround && o.Loops > 0 && f.flights >= o.Loops {
 				return nil
 			}

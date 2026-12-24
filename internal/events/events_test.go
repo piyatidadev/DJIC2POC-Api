@@ -1,0 +1,98 @@
+package events
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rs/zerolog"
+
+	fleet "gitlab.com/djic2poc/djic2poc-api/internal/fleet/domain"
+	"gitlab.com/djic2poc/djic2poc-api/internal/mqttbridge"
+)
+
+type fakeFleet map[string]fleet.Device
+
+func (f fakeFleet) Device(_ context.Context, sn string) (fleet.Device, error) {
+	d, ok := f[sn]
+	if !ok {
+		return d, fleet.ErrDeviceNotFound
+	}
+	return d, nil
+}
+
+type fakeStore struct {
+	got  []Event
+	fail bool
+}
+
+func (f *fakeStore) Insert(_ context.Context, e Event) error {
+	if f.fail {
+		return errors.New("db down")
+	}
+	f.got = append(f.got, e)
+	return nil
+}
+
+func TestOnEvent(t *testing.T) {
+	ac := "AIRCRAFT1"
+	devices := fakeFleet{
+		"REMOTE1": {SN: "REMOTE1", Status: fleet.StatusActive, LinkedSN: &ac},
+		ac:        {SN: ac, Status: fleet.StatusActive},
+	}
+	store := &fakeStore{}
+	svc := New(devices, store, zerolog.Nop())
+	at := time.Now()
+	send := func(sn, method, data string) []Event {
+		t.Helper()
+		store.got = nil
+		svc.OnEvent(context.Background(), mqttbridge.Message{SN: sn, Method: method, Received: at, Data: json.RawMessage(data)})
+		return store.got
+	}
+	const a = `{"code":"0x16100083","device_type":"0-99-1","level":2,"module":3,"in_the_sky":1}`
+	const b = `{"code":"0x1B","device_type":"2-174-0","level":9}`
+
+	got := send("REMOTE1", "hms", `{"list":[`+a+`,`+a+`]}`)
+	if len(got) != 1 || got[0].SN != ac || got[0].Level != 2 || *got[0].Module != 3 || !strings.Contains(got[0].Message, "กำลังบิน") {
+		t.Fatalf("first alarm: %+v", got)
+	}
+	if got = send("REMOTE1", "hms", `{"list":[`+a+`,`+b+`]}`); len(got) != 1 || got[0].SN != "REMOTE1" || got[0].Level != LevelWarning {
+		t.Fatalf("only the new alarm, on the controller: %+v", got)
+	}
+	send("REMOTE1", "hms", `{"list":[]}`)
+	store.fail = true
+	send("REMOTE1", "hms", `{"list":[`+a+`]}`)
+	store.fail = false
+	if got = send("REMOTE1", "hms", `{"list":[`+a+`]}`); len(got) != 1 {
+		t.Fatalf("back again, after a failed write: %+v", got)
+	}
+
+	if got = send("REMOTE1", "joystick_invalid_notify", `{"reason":4}`); len(got) != 1 || got[0].SN != ac || got[0].Level != LevelCaution {
+		t.Fatalf("joystick: %+v", got)
+	}
+	if got = send("REMOTE1", "return_home_info", `{}`); len(got) != 1 {
+		t.Fatalf("return home: %+v", got)
+	}
+	at = at.Add(repeatWithin - time.Second)
+	if got = send("REMOTE1", "return_home_info", `{}`); len(got) != 0 {
+		t.Fatalf("repeated: %+v", got)
+	}
+	at = at.Add(repeatWithin)
+	if got = send("REMOTE1", "return_home_info", `{}`); len(got) != 1 {
+		t.Fatalf("next return: %+v", got)
+	}
+
+	devices[ac] = fleet.Device{SN: ac, Status: fleet.StatusPending}
+	send("REMOTE1", "hms", `{"list":[]}`)
+	if got = send("REMOTE1", "hms", `{"list":[`+a+`]}`); len(got) != 0 {
+		t.Fatalf("aircraft not approved: %+v", got)
+	}
+	for _, m := range [][3]string{{"UNKNOWN1", "hms", `{"list":[` + a + `]}`}, {"REMOTE1", "hms", `[]`}, {"REMOTE1", "other", `{}`}} {
+		if got = send(m[0], m[1], m[2]); len(got) != 0 {
+			t.Fatalf("%v: %+v", m, got)
+		}
+	}
+}

@@ -35,7 +35,7 @@ type telemetryModule struct {
 // startTelemetry wires the module. Without a broker (MQTT_URL empty) the
 // WebSocket still works but nothing arrives on it.
 func startTelemetry(ctx context.Context, log zerolog.Logger, pool *pgxpool.Pool, rdb *redis.Client,
-	mq *mqttx.Client, fleet *fleetusecase.Service, workspaceID string,
+	mq *mqttx.Client, fleet *fleetusecase.Service, workspaceID string, onEvent mqttbridge.Sink,
 ) (*telemetryModule, error) {
 	h := hub.New(256)
 	svc := teleusecase.New(teleusecase.Deps{
@@ -48,6 +48,7 @@ func startTelemetry(ctx context.Context, log zerolog.Logger, pool *pgxpool.Pool,
 	if mq != nil {
 		br := mqttbridge.New(mq, log, mqttbridge.Options{})
 		br.Handle(mqttbridge.KindOSD, svc.OnOSD)
+		br.Handle(mqttbridge.KindEvents, onEvent)
 		if err := br.Start(ctx); err != nil {
 			return nil, err
 		}
@@ -69,6 +70,12 @@ type fleetDevices struct{ svc *fleetusecase.Service }
 
 func (f fleetDevices) MarkSeen(ctx context.Context, sn string, at time.Time) error {
 	return f.svc.MarkSeen(ctx, sn, at)
+}
+
+// Device is what the events module asks.
+func (f fleetDevices) Device(ctx context.Context, sn string) (fleetdomain.Device, error) {
+	d, err := f.svc.GetDevice(ctx, sn)
+	return d.Device, err
 }
 
 func (f fleetDevices) DeviceInfo(ctx context.Context, sn string) (teleusecase.DeviceInfo, error) {

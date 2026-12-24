@@ -15,6 +15,7 @@ Design reference: `DJI_C2_POC_design.html` (14 Dec 2026).
 | append-only `audit_log`: writes and `GET /audit` (admin) | telemetry on the map |
 | fleet: pairing codes, bind, update_topo, approve/reject/suspend, MQTT users | SRS service |
 | geo: flight zones (allowed, no-fly), `/zones` (admin); nothing checks them until click-to-fly | |
+| events: HMS alarms and other device events, `GET /alerts`, acknowledge | |
 | telemetry: live status, flights, `GET /flights` and `/flights/{id}/track` | |
 | media: Pilot 2 uploads to MinIO (STS), thumbnails, photos page API | |
 | compose (traefik, postgres+postgis, redis, mosquitto, c2-server, web), CI | |
@@ -34,6 +35,8 @@ internal/media/       domain, usecase (Pilot upload flow, list/filter, thumbnail
                       Pilot), thumb (512 px JPEG), mediatest
 internal/telemetry/   osd to live status, flights and tracks; WebSocket and
                       flight history (web)
+internal/events/       device events (HMS, return home, stick control lost) to
+                      hms_event; handler (web: list, acknowledge)
 internal/geo/          flight zones, GeoJSON to PostGIS; handler (web, admin)
 internal/audit/       append-only audit writer, search; handler (web, admin)
 migrations/           SQL, embedded in the binary, applied on start

@@ -36,6 +36,9 @@ const (
 	ActionDeviceUpdate     = "fleet.device_update"
 )
 
+// Actions written by the events module.
+const ActionAlertAck = "alert.ack"
+
 // Actions written by the geo module.
 const (
 	ActionZoneCreate = "zone.create"
