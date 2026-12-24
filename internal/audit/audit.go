@@ -43,6 +43,7 @@ const ActionAlertAck = "alert.ack"
 const (
 	ActionLiveStart = "live.start"
 	ActionLiveStop  = "live.stop"
+	ActionLiveLens  = "live.lens"
 )
 
 // Actions written by the geo module.

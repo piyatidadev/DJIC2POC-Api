@@ -30,6 +30,12 @@ func (f *fake) Start(_ context.Context, sn string, q int, _, _ string) (live.Str
 	return live.Stream{AircraftSN: sn}, nil
 }
 func (f *fake) Stop(context.Context, string) error { return nil }
+func (f *fake) SetLens(_ context.Context, _, lens string) error {
+	if lens != "zoom" {
+		return live.ErrLens
+	}
+	return nil
+}
 func (f *fake) Play(context.Context, string) (live.PlayURLs, error) {
 	return live.PlayURLs{WHEP: "/w"}, nil
 }
@@ -62,6 +68,10 @@ func TestRoutes(t *testing.T) {
 		{domain.RoleOperator, "POST", "/api/v1/devices/SN1/live/start", `{"quality":0}`, 201, ""},
 		{domain.RoleOperator, "POST", "/api/v1/devices/SN1/live/start", `{`, 400, ""},
 		{domain.RoleOperator, "POST", "/api/v1/devices/SN1/live/stop", "", 204, ""},
+		{domain.RoleViewer, "PUT", "/api/v1/devices/SN1/live/lens", `{"lens":"zoom"}`, 403, ""},
+		{domain.RoleOperator, "PUT", "/api/v1/devices/SN1/live/lens", `{"lens":"zoom"}`, 204, ""},
+		{domain.RoleOperator, "PUT", "/api/v1/devices/SN1/live/lens", `{"lens":"x"}`, 400, "invalid_lens"},
+		{domain.RoleOperator, "PUT", "/api/v1/devices/SN1/live/lens", `{`, 400, ""},
 		{"", "POST", "/internal/srs", `{"param":"?ok"}`, 200, `{"code":0}`},
 		{"", "POST", "/internal/srs", `{"param":"?no"}`, 200, `{"code":1}`},
 	} {
@@ -83,7 +93,7 @@ func TestRoutes(t *testing.T) {
 			t.Errorf("%s %s %s %s: %d %s", c.role, c.method, c.path, c.body, res.StatusCode, b)
 		}
 	}
-	if f.quality != 0 || strings.Join(f.audits, ",") != "live.start SN1,live.stop SN1" {
+	if f.quality != 0 || strings.Join(f.audits, ",") != "live.start SN1,live.stop SN1,live.lens SN1" {
 		t.Errorf("quality %d audits %v", f.quality, f.audits)
 	}
 

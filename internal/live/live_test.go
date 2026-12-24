@@ -35,6 +35,7 @@ type fake struct {
 	result   *int
 	sent     []string // methods
 	pushURL  string
+	lens     map[string]string
 }
 
 func (f *fake) Active(context.Context) ([]Stream, error) {
@@ -89,6 +90,10 @@ func (f *fake) Watchable(_ context.Context, id string) (bool, error) {
 func (f *fake) Set(_ context.Context, _ string, raw []byte) error { f.capacity = raw; return nil }
 func (f *fake) Get(context.Context, string) ([]byte, error)       { return f.capacity, nil }
 
+func (f *fake) All(context.Context) ([][]byte, error)             { return [][]byte{f.capacity}, nil }
+func (f *fake) SetLens(_ context.Context, id, lens string) error  { f.lens[id] = lens; return nil }
+func (f *fake) Lenses(context.Context) (map[string]string, error) { return f.lens, nil }
+
 func (f *fake) Device(_ context.Context, sn string) (fleet.Device, error) {
 	d, ok := f.devices[sn]
 	if !ok {
@@ -128,7 +133,7 @@ func (p pub) Publish(_ context.Context, topic string, _ byte, payload []byte) er
 
 func setup() (*fake, *Service) {
 	rc, zero := rcSN, 0
-	f := &fake{result: &zero, devices: map[string]fleet.Device{
+	f := &fake{result: &zero, lens: map[string]string{}, devices: map[string]fleet.Device{
 		acSN: {SN: acSN, Kind: fleet.KindAircraft, Status: fleet.StatusActive, LinkedSN: &rc},
 		rcSN: {SN: rcSN, Kind: fleet.KindRC, Status: fleet.StatusActive},
 	}}
@@ -136,7 +141,7 @@ func setup() (*fake, *Service) {
 	f.svc.reply = 20 * time.Millisecond
 	f.svc.OnState(context.Background(), mqttbridge.Message{SN: rcSN, Data: []byte(`{"live_capacity":{"device_list":[{"sn":"AC000001","camera_list":[
 		{"camera_index":"39-0-7","video_list":[{"video_index":"normal-0"}]},
-		{"camera_index":"99-0-0","video_list":[{"video_index":"normal-0"}]}]}]}}`)})
+		{"camera_index":"99-0-0","video_list":[{"video_index":"normal-0","switchable_video_types":["wide","zoom","thermal"]}]}]}]}}`)})
 	return f, f.svc
 }
 
@@ -202,6 +207,44 @@ func TestStreamLifecycle(t *testing.T) {
 	}
 	if allow("on_play", st.ID, param) || allow("on_publish", st.ID, "?"+u.RawQuery) {
 		t.Fatal("stopped stream still open")
+	}
+}
+
+func TestLens(t *testing.T) {
+	ctx := context.Background()
+	f, s := setup()
+	if err := s.SetLens(ctx, acSN, "zoom"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("no stream: %v", err)
+	}
+	if _, err := s.Start(ctx, acSN, 3, "u", "op"); err != nil {
+		t.Fatal(err)
+	}
+	lens := func() string {
+		t.Helper()
+		l, err := s.List(ctx)
+		if err != nil || len(l) != 1 || strings.Join(l[0].Lenses, " ") != "wide zoom thermal" {
+			t.Fatalf("%+v %v", l, err)
+		}
+		return l[0].Lens
+	}
+	if lens() != "" {
+		t.Fatal("lens known before the controller said so")
+	}
+	if err := s.SetLens(ctx, acSN, "normal"); !errors.Is(err, ErrLens) || len(f.sent) != 1 {
+		t.Fatalf("lens the camera lacks: %v %v", err, f.sent)
+	}
+	if err := s.SetLens(ctx, acSN, "zoom"); err != nil || lens() != "zoom" || f.sent[1] != methodLens {
+		t.Fatalf("%v %v", err, f.sent)
+	}
+	// The pilot changes it; another controller cannot speak for this camera.
+	status := []byte(`{"live_status":[{"video_id":"AC000001/99-0-0/normal-0","video_type":"thermal"},{"video_id":"X/1/1","video_type":"wide"}]}`)
+	s.OnState(ctx, mqttbridge.Message{SN: rcSN, Data: status})
+	if lens() != "thermal" || len(f.lens) != 1 {
+		t.Fatalf("%v", f.lens)
+	}
+	f.result = nil
+	if err := s.SetLens(ctx, acSN, "wide"); !errors.Is(err, ErrNoReply) || lens() != "thermal" {
+		t.Fatalf("silent controller: %v %v", err, f.lens)
 	}
 }
 

@@ -20,6 +20,7 @@ type Service interface {
 	List(ctx context.Context) ([]live.Stream, error)
 	Start(ctx context.Context, sn string, quality int, userID, username string) (live.Stream, error)
 	Stop(ctx context.Context, sn string) error
+	SetLens(ctx context.Context, sn, lens string) error
 	Play(ctx context.Context, id string) (live.PlayURLs, error)
 	Allow(ctx context.Context, h live.Hook) (bool, error)
 }
@@ -36,7 +37,7 @@ func New(svc Service, rec audit.Recorder, iss *token.Issuer, log zerolog.Logger)
 }
 
 // Register mounts the routes on the /api/v1 router. Every role may watch;
-// operators open and close.
+// operators open, close and switch the lens.
 func (h *Handler) Register(r fiber.Router) {
 	auth := middleware.RequireAuth(h.issuer)
 	operator := middleware.RequireRole(domain.RoleOperator)
@@ -44,6 +45,7 @@ func (h *Handler) Register(r fiber.Router) {
 	r.Post("/live/streams/:id/play", auth, h.play)
 	r.Post("/devices/:sn/live/start", auth, operator, h.start)
 	r.Post("/devices/:sn/live/stop", auth, operator, h.stop)
+	r.Put("/devices/:sn/live/lens", auth, operator, h.lens)
 }
 
 // RegisterHook mounts SRS's callback. Traefik does not route /internal, so
@@ -94,6 +96,22 @@ func (h *Handler) stop(c *fiber.Ctx) error {
 		return err
 	}
 	h.record(c, p.UserID, p.Username, audit.ActionLiveStop, sn, nil)
+	return c.SendStatus(fiber.StatusNoContent)
+}
+
+func (h *Handler) lens(c *fiber.Ctx) error {
+	var in struct {
+		Lens string `json:"lens"`
+	}
+	if err := c.BodyParser(&in); err != nil {
+		return domain.ErrInvalid("body ไม่ถูกต้อง")
+	}
+	p, _ := middleware.Principal(c)
+	sn := c.Params("sn")
+	if err := h.svc.SetLens(c.UserContext(), sn, in.Lens); err != nil {
+		return err
+	}
+	h.record(c, p.UserID, p.Username, audit.ActionLiveLens, sn, map[string]any{"lens": in.Lens})
 	return c.SendStatus(fiber.StatusNoContent)
 }
 

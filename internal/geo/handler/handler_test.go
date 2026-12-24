@@ -84,6 +84,9 @@ func TestZones(t *testing.T) {
 		if code, _ := call("", r.method, r.path, zone); code != 401 {
 			t.Errorf("%s no token: %d", r.method, code)
 		}
+		if r.method == http.MethodGet {
+			continue // every role reads
+		}
 		if code, _ := call(domain.RoleOperator, r.method, r.path, zone); code != 403 {
 			t.Errorf("%s operator: %d", r.method, code)
 		}
@@ -109,7 +112,7 @@ func TestZones(t *testing.T) {
 		t.Fatalf("refused requests reached the store: %d calls, %+v", f.calls, f.audits)
 	}
 
-	if code, body := call(domain.RoleAdmin, http.MethodGet, "", ""); code != 200 || !strings.Contains(body, `"items":[{"id":"`+id) {
+	if code, body := call(domain.RoleViewer, http.MethodGet, "", ""); code != 200 || !strings.Contains(body, `"items":[{"id":"`+id) {
 		t.Fatalf("list: %d %s", code, body)
 	}
 	if code, body := call(domain.RoleAdmin, http.MethodPost, "", zone); code != 201 || !strings.Contains(body, `"active":true`) {

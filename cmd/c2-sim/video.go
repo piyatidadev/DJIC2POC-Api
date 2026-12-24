@@ -74,7 +74,9 @@ func (g *gateway) onService(ctx context.Context, payload []byte) {
 		BID    string `json:"bid"`
 		Method string `json:"method"`
 		Data   struct {
-			URL string `json:"url"`
+			URL     string `json:"url"`
+			VideoID string `json:"video_id"`
+			Type    string `json:"video_type"`
 		} `json:"data"`
 	}
 	if json.Unmarshal(payload, &m) != nil {
@@ -87,6 +89,8 @@ func (g *gateway) onService(ctx context.Context, payload []byte) {
 			g.log.Error("live_start_push: FFmpeg did not start, see -ffmpeg", "err", err)
 			result = 1
 		}
+		m.Data.Type = "wide"
+	case "live_lens_change": // the test picture stays the same
 	case "live_stop_push":
 		g.video.stop()
 	default:
@@ -100,16 +104,27 @@ func (g *gateway) onService(ctx context.Context, payload []byte) {
 		}); err != nil {
 			g.log.Warn("services_reply", "err", err)
 		}
+		if result != 0 || m.Data.Type == "" {
+			return
+		}
+		if err := g.publish(ctx, "thing/product/"+g.p.RCSN+"/state", map[string]any{
+			"tid": uuid.NewString(), "bid": uuid.NewString(), "timestamp": time.Now().UnixMilli(), "gateway": g.p.RCSN,
+			"data": map[string]any{"live_status": []map[string]any{{
+				"video_id": m.Data.VideoID, "video_type": m.Data.Type, "video_quality": 3, "status": 1, "error_status": 0,
+			}}},
+		}); err != nil {
+			g.log.Warn("live_status", "err", err)
+		}
 	}()
 }
 
 // sendLiveCapacity reports the aircraft's cameras, as Pilot 2 does when they
 // change: the FPV camera and the main one.
 func (g *gateway) sendLiveCapacity(ctx context.Context) error {
-	camera := func(index string) map[string]any {
+	camera := func(index string, lenses ...string) map[string]any {
 		return map[string]any{
 			"camera_index": index, "available_video_number": 1, "coexist_video_number_max": 1,
-			"video_list": []map[string]any{{"video_index": "normal-0", "video_type": "normal", "switchable_video_types": []string{"normal"}}},
+			"video_list": []map[string]any{{"video_index": "normal-0", "video_type": "normal", "switchable_video_types": lenses}},
 		}
 	}
 	return g.publish(ctx, "thing/product/"+g.p.RCSN+"/state", map[string]any{
@@ -118,7 +133,7 @@ func (g *gateway) sendLiveCapacity(ctx context.Context) error {
 			"available_video_number": 2, "coexist_video_number_max": 1,
 			"device_list": []map[string]any{{
 				"sn": g.p.AircraftSN, "available_video_number": 2, "coexist_video_number_max": 1,
-				"camera_list": []map[string]any{camera("39-0-7"), camera("99-0-0")},
+				"camera_list": []map[string]any{camera("39-0-7", "normal"), camera("99-0-0", "wide", "zoom", "thermal")},
 			}},
 		}},
 	})

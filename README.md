@@ -13,9 +13,9 @@ Design reference: `DJI_C2_POC_design.html` (14 Dec 2026).
 | platform (config, log, PostgreSQL, Redis, migrations) | Pilot H5 page (client) |
 | auth: login, refresh rotation, logout, `/me`, user admin, lockout | mqttbridge, c2-sim |
 | append-only `audit_log`: writes and `GET /audit` (admin) | telemetry on the map |
-| fleet: pairing codes, bind, update_topo, approve/reject/suspend, MQTT users | live: DVR recordings, lens switching |
-| live: open and close video (RTMP into SRS), stream keys and play tokens; WebRTC, HTTP-FLV, HLS out | |
-| geo: flight zones (allowed, no-fly), `/zones` (admin); nothing checks them until click-to-fly | |
+| fleet: pairing codes, bind, update_topo, approve/reject/suspend, MQTT users | live: DVR recordings |
+| live: open and close video (RTMP into SRS), lens switching, stream keys and play tokens; WebRTC, HTTP-FLV, HLS out | |
+| geo: flight zones (allowed, no-fly), `/zones` (every role reads, admin edits); nothing checks them until click-to-fly | |
 | events: HMS alarms and other device events, `GET /alerts`, acknowledge | |
 | telemetry: live status, flights, `GET /flights` and `/flights/{id}/track` | |
 | media: Pilot 2 uploads to MinIO (STS), thumbnails, photos page API | |
@@ -40,7 +40,7 @@ internal/events/       device events (HMS, return home, stick control lost) to
                       hms_event; handler (web: list, acknowledge)
 internal/live/         live video: commands to the controller, SRS hooks,
                       play tokens; handler (web + SRS)
-internal/geo/          flight zones, GeoJSON to PostGIS; handler (web, admin)
+internal/geo/          flight zones, GeoJSON to PostGIS; handler (web; admin edits)
 internal/audit/       append-only audit writer, search; handler (web, admin)
 migrations/           SQL, embedded in the binary, applied on start
 api/openapi.yaml      web API contract (/api/v1)
@@ -222,6 +222,10 @@ Doc: ภาพสด. SRS 5 (`deploy/srs/srs.conf`) takes RTMP and serves it thr
    HTTP-FLV and HLS paths. Their token is checked when playback starts and
    lasts 5 minutes. HLS `.ts` files are not checked by SRS: only the random
    stream id in their name protects them.
+5. `PUT /api/v1/devices/{sn}/live/lens` sends `live_lens_change`. The choices
+   are the camera's `switchable_video_types`; the lens in use comes from the
+   controller's `live_status`, so a change by the pilot shows too. `c2-sim`
+   reports the change but its test picture stays the same.
 
 To see it without a drone, let `c2-sim` send a test picture. It needs FFmpeg;
 the one in the SRS container will do:

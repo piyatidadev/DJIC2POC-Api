@@ -842,9 +842,32 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
 
+  /devices/{sn}/live/lens:
+    put:
+      summary: Switch the running picture to another lens (operator), `live_lens_change`
+      parameters:
+        - { name: sn, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lens]
+              properties:
+                lens: { type: string, description: "one of the stream's `lenses`", examples: [zoom] }
+      responses:
+        "204": { description: The controller accepted it }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
   /zones:
     get:
-      summary: Flight zones, active or not (admin)
+      summary: Flight zones, active or not (every role)
       responses:
         "200":
           description: Every zone, allowed areas first
@@ -855,7 +878,6 @@ paths:
                 properties:
                   items: { type: array, items: { $ref: "#/components/schemas/Zone" } }
         "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
     post:
       summary: Add a zone (admin); it starts active
       requestBody:
@@ -953,7 +975,7 @@ components:
         ack_at: { type: [string, "null"], format: date-time }
     LiveStream:
       type: object
-      required: [id, aircraft_sn, video_id, quality, status, started_by, started_at]
+      required: [id, aircraft_sn, video_id, quality, status, started_by, started_at, lens, lenses]
       properties:
         id: { type: string, format: uuid }
         aircraft_sn: { type: string }
@@ -962,6 +984,8 @@ components:
         status: { type: string, enum: [starting, live] }
         started_by: { type: string, description: username }
         started_at: { type: string, format: date-time }
+        lens: { type: string, description: "lens in use, empty until the controller reports it", examples: [wide] }
+        lenses: { type: array, items: { type: string }, description: what the picture can switch to, examples: [[wide, zoom, thermal]] }
     AuditEntry:
       type: object
       required: [id, ts, username, action, target, detail, ip]

@@ -82,7 +82,10 @@ func (s *Store) Watchable(ctx context.Context, id string) (bool, error) {
 	return ok, err
 }
 
-const capacityKey = "live:capacity" // hash: controller SN → live_capacity JSON
+const (
+	capacityKey = "live:capacity" // hash: controller SN → live_capacity JSON
+	lensKey     = "live:lens"     // hash: video_id → lens in use
+)
 
 type RedisCapacities struct{ rdb *redis.Client }
 
@@ -98,4 +101,24 @@ func (c *RedisCapacities) Get(ctx context.Context, gatewaySN string) ([]byte, er
 		return nil, nil
 	}
 	return b, err
+}
+
+func (c *RedisCapacities) All(ctx context.Context) ([][]byte, error) {
+	vals, err := c.rdb.HVals(ctx, capacityKey).Result()
+	out := make([][]byte, len(vals))
+	for i, v := range vals {
+		out[i] = []byte(v)
+	}
+	return out, err
+}
+
+func (c *RedisCapacities) SetLens(ctx context.Context, videoID, lens string) error {
+	if lens == "" {
+		return c.rdb.HDel(ctx, lensKey, videoID).Err()
+	}
+	return c.rdb.HSet(ctx, lensKey, videoID, lens).Err()
+}
+
+func (c *RedisCapacities) Lenses(ctx context.Context) (map[string]string, error) {
+	return c.rdb.HGetAll(ctx, lensKey).Result()
 }

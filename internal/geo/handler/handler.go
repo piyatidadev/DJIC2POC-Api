@@ -1,4 +1,5 @@
-// Package handler exposes flight zones over HTTP under /api/v1 (admin only).
+// Package handler exposes flight zones over HTTP under /api/v1. Every role
+// reads them (the live map shows them); only an admin changes them.
 package handler
 
 import (
@@ -35,11 +36,12 @@ func New(store Store, rec audit.Recorder, iss *token.Issuer, log zerolog.Logger)
 }
 
 func (h *Handler) Register(r fiber.Router) {
-	g := r.Group("/zones", middleware.RequireAuth(h.issuer), middleware.RequireRole(domain.RoleAdmin))
+	g := r.Group("/zones", middleware.RequireAuth(h.issuer))
+	admin := middleware.RequireRole(domain.RoleAdmin)
 	g.Get("", h.list)
-	g.Post("", h.create)
-	g.Patch("/:id", h.update)
-	g.Delete("/:id", h.remove)
+	g.Post("", admin, h.create)
+	g.Patch("/:id", admin, h.update)
+	g.Delete("/:id", admin, h.remove)
 }
 
 func (h *Handler) list(c *fiber.Ctx) error {
