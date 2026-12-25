@@ -9,6 +9,8 @@ deploy/secrets/*
 !deploy/secrets/README.md
 deploy/traefik/certs/*
 !deploy/traefik/certs/README.md
+# c2-sim state: device tokens and MQTT passwords
+/c2-sim.json
 
 # editors
 .idea/
