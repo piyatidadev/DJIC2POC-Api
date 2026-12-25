@@ -336,12 +336,12 @@ func (f *fakeAlerts) OnVitals(_ context.Context, sn string, battery *int, wind *
 	return nil
 }
 
-func (f *fakeAlerts) OnTakeoff(_ context.Context, sn string, _ time.Time) error {
+func (f *fakeAlerts) OnTakeoff(_ context.Context, _ string, _ time.Time) error {
 	f.flights = append(f.flights, "up")
 	return nil
 }
 
-func (f *fakeAlerts) OnLanded(_ context.Context, sn string, home bool, _ time.Time) error {
+func (f *fakeAlerts) OnLanded(_ context.Context, _ string, home bool, _ time.Time) error {
 	f.flights = append(f.flights, fmt.Sprint("down ", home))
 	return nil
 }
