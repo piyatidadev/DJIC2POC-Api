@@ -19,6 +19,7 @@ import (
 type Store interface {
 	List(ctx context.Context, f events.Filter) ([]events.Alert, error)
 	Ack(ctx context.Context, id int64, userID string) (sn string, first bool, err error)
+	AckAll(ctx context.Context, upTo int64, level *int, userID string) (int64, error)
 }
 
 const (
@@ -42,18 +43,36 @@ func New(store Store, rec audit.Recorder, iss *token.Issuer, log zerolog.Logger)
 func (h *Handler) Register(r fiber.Router) {
 	auth := middleware.RequireAuth(h.issuer)
 	r.Get("/alerts", auth, h.list)
+	r.Post("/alerts/ack", auth, middleware.RequireRole(domain.RoleOperator), h.ackAll)
 	r.Post("/alerts/:id/ack", auth, middleware.RequireRole(domain.RoleOperator), h.ack)
 }
 
-// list reads ?level=&limit=&cursor=; the cursor is the last row's id.
+// level reads ?level=; nil = any.
+func level(c *fiber.Ctx) (*int, error) {
+	v := c.Query("level")
+	if v == "" {
+		return nil, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < events.LevelNotice || n > events.LevelWarning {
+		return nil, domain.ErrInvalid("level ต้องเป็น 0, 1 หรือ 2")
+	}
+	return &n, nil
+}
+
+// list reads ?level=&unacked=&limit=&cursor=; the cursor is the last row's id.
 func (h *Handler) list(c *fiber.Ctx) error {
-	f := events.Filter{Limit: limitDefault}
-	if v := c.Query("level"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < events.LevelNotice || n > events.LevelWarning {
-			return domain.ErrInvalid("level ต้องเป็น 0, 1 หรือ 2")
+	lv, err := level(c)
+	if err != nil {
+		return err
+	}
+	f := events.Filter{Level: lv, Limit: limitDefault}
+	if v := c.Query("unacked"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return domain.ErrInvalid("unacked ต้องเป็น true หรือ false")
 		}
-		f.Level = &n
+		f.Unacked = b
 	}
 	if v := c.Query("limit"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -98,6 +117,35 @@ func (h *Handler) ack(c *fiber.Ctx) error {
 		if err := h.audit.Record(c.UserContext(), audit.Entry{
 			UserID: p.UserID, Username: p.Username, Action: audit.ActionAlertAck, Target: sn,
 			Detail: map[string]any{"alert_id": id}, IP: c.IP(),
+		}); err != nil {
+			h.log.Error().Err(err).Str("action", audit.ActionAlertAck).Msg("audit write failed")
+		}
+	}
+	return c.SendStatus(fiber.StatusNoContent)
+}
+
+// ackAll reads ?up_to=&level=; up_to is the newest alert the user saw.
+func (h *Handler) ackAll(c *fiber.Ctx) error {
+	upTo, err := strconv.ParseInt(c.Query("up_to"), 10, 64)
+	if err != nil || upTo < 1 {
+		return domain.ErrInvalid("up_to ไม่ถูกต้อง")
+	}
+	lv, err := level(c)
+	if err != nil {
+		return err
+	}
+	p, _ := middleware.Principal(c)
+	n, err := h.store.AckAll(c.UserContext(), upTo, lv, p.UserID)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		detail := map[string]any{"count": n, "up_to": upTo}
+		if lv != nil {
+			detail["level"] = *lv
+		}
+		if err := h.audit.Record(c.UserContext(), audit.Entry{
+			UserID: p.UserID, Username: p.Username, Action: audit.ActionAlertAck, Detail: detail, IP: c.IP(),
 		}); err != nil {
 			h.log.Error().Err(err).Str("action", audit.ActionAlertAck).Msg("audit write failed")
 		}

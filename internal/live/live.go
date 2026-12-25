@@ -112,6 +112,11 @@ type Publisher interface {
 	Publish(ctx context.Context, topic string, qos byte, payload []byte) error
 }
 
+// Alerts is the events module.
+type Alerts interface {
+	OnLiveStart(ctx context.Context, sn string, at time.Time) error
+}
+
 type Deps struct {
 	Rows       Rows
 	Capacities Capacities
@@ -119,6 +124,7 @@ type Deps struct {
 	MQTT       Publisher // nil without a broker
 	RTMPURL    string    // what Pilot 2 pushes to: rtmp://host:1935/live
 	Key        []byte    // signs play tokens
+	Alerts     Alerts    // nil = nobody listens
 	Log        zerolog.Logger
 }
 
@@ -363,6 +369,11 @@ func (s *Service) Start(ctx context.Context, sn string, quality int, userID, use
 	if err != nil {
 		// Closes the key too, so a late push is refused by SRS.
 		return Stream{}, errors.Join(err, s.Rows.SetStatus(ctx, st.ID, StatusFailed))
+	}
+	if s.Alerts != nil {
+		if err := s.Alerts.OnLiveStart(ctx, sn, s.now()); err != nil {
+			s.Log.Warn().Err(err).Str("sn", sn).Msg("live.start_alert")
+		}
 	}
 	return st, nil
 }

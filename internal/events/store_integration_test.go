@@ -79,6 +79,9 @@ func TestStore(t *testing.T) {
 	if got, err := store.List(ctx, events.Filter{Limit: 1}); err != nil || got[0].AckBy == nil || *got[0].AckBy != name || got[0].AckAt == nil {
 		t.Fatalf("acked: %+v %v", got, err)
 	}
+	if got, err := store.List(ctx, events.Filter{Unacked: true, Limit: 10}); err != nil || len(got) != 2 || got[0].ID != all[1].ID {
+		t.Fatalf("unacked: %+v %v", got, err)
+	}
 
 	other := events.NewStore(pool, uuid.NewString())
 	if got, err := other.List(ctx, events.Filter{Limit: 10}); err != nil || len(got) != 0 {
@@ -86,5 +89,20 @@ func TestStore(t *testing.T) {
 	}
 	if _, _, err := other.Ack(ctx, all[1].ID, uid); !errors.Is(err, events.ErrNotFound) {
 		t.Fatalf("other workspace ack: %v", err)
+	}
+
+	// Waiting now: all[1] (level 2) and all[2] (level 0, the oldest id).
+	ackAll := func(s *events.Store, upTo int64, level *int, want int64) {
+		t.Helper()
+		if n, err := s.AckAll(ctx, upTo, level, uid); err != nil || n != want {
+			t.Fatalf("ack all: %d %v, want %d", n, err, want)
+		}
+	}
+	ackAll(other, all[0].ID, nil, 0)
+	ackAll(store, all[2].ID, &two, 0) // the level 2 one is newer
+	ackAll(store, all[2].ID, nil, 1)
+	ackAll(store, all[0].ID, &two, 1)
+	if got, err := store.List(ctx, events.Filter{Unacked: true, Limit: 10}); err != nil || len(got) != 0 {
+		t.Fatalf("after ack all: %+v %v", got, err)
 	}
 }

@@ -64,9 +64,13 @@ type Publisher interface {
 	Publish(e domain.Event)
 }
 
-// Fixes hears where a flying aircraft is, once a second (zone alerts).
-type Fixes interface {
+// Alerts is the events module: it hears about flights, and once a second
+// where a flying aircraft is and how it is doing.
+type Alerts interface {
+	OnTakeoff(ctx context.Context, sn string, at time.Time) error
+	OnLanded(ctx context.Context, sn string, returnedHome bool, at time.Time) error
 	OnFix(ctx context.Context, sn string, lat, lng float64, at time.Time) error
+	OnVitals(ctx context.Context, sn string, battery *int, wind *float64, weakLink bool, at time.Time) error
 }
 
 type Deps struct {
@@ -74,7 +78,7 @@ type Deps struct {
 	Latest  Latest
 	Tracks  Tracks
 	Hub     Publisher
-	Fixes   Fixes // nil = nobody listens
+	Alerts  Alerts // nil = nobody listens
 	Log     zerolog.Logger
 	Now     func() time.Time
 }
@@ -91,6 +95,7 @@ var (
 	forgetAfter    = 10 * time.Minute
 	flightSaveEach = 15 * time.Second
 	maxStepM       = 1000.0 // ignore position jumps above this between two fixes
+	weakLinkMax    = 1      // link quality 0 to 5, this or less = weak
 )
 
 type Service struct {
@@ -100,6 +105,7 @@ type Service struct {
 	devices map[string]*devState
 	cache   map[string]cachedInfo
 	logged  map[string]time.Time
+	weak    map[string]bool // controller SN → its link to the aircraft is weak
 }
 
 type cachedInfo struct {
@@ -112,15 +118,17 @@ type devState struct {
 	live domain.Live
 	info DeviceInfo
 
-	lastSeen  time.Time
-	savedSeen time.Time // lastSeen as stored by MarkSeen
-	lastEmit  time.Time
-	lastPoint time.Time
+	lastSeen   time.Time
+	savedSeen  time.Time // lastSeen as stored by MarkSeen
+	lastEmit   time.Time
+	lastPoint  time.Time
+	lastVitals time.Time
 
 	flightLoaded bool
 	flight       *domain.Flight
 	flightSaved  time.Time
 	groundSince  time.Time
+	returning    bool // the last flying modes were return to home, then landing
 	hasTrackPos  bool
 	trackLat     float64
 	trackLng     float64
@@ -134,7 +142,7 @@ func New(d Deps) *Service {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	return &Service{Deps: d, devices: map[string]*devState{}, cache: map[string]cachedInfo{}, logged: map[string]time.Time{}}
+	return &Service{Deps: d, devices: map[string]*devState{}, cache: map[string]cachedInfo{}, logged: map[string]time.Time{}, weak: map[string]bool{}}
 }
 
 // warn logs at most once a minute per key, so a database outage does not
@@ -199,6 +207,11 @@ func (s *Service) OnOSD(ctx context.Context, m mqttbridge.Message) {
 	if now.IsZero() {
 		now = s.Now()
 	}
+	if w := osd.WirelessLink; w != nil && w.SDRQuality != nil {
+		s.mu.Lock()
+		s.weak[m.SN] = max(*w.SDRQuality, w.LTEQuality) <= weakLinkMax
+		s.mu.Unlock()
+	}
 
 	st := s.state(m.SN)
 	st.mu.Lock()
@@ -246,6 +259,10 @@ func (s *Service) track(ctx context.Context, st *devState, now time.Time) {
 
 	if airborne {
 		st.groundSince = time.Time{}
+		if m := l.ModeCode; m != nil {
+			landing := *m == domain.ModeAutoLanding || *m == domain.ModeForcedLanding
+			st.returning = *m == domain.ModeAutoRTH || st.returning && landing
+		}
 		if st.flight == nil && !now.Before(st.retryFlight) {
 			s.startFlight(ctx, st, now)
 		}
@@ -262,8 +279,18 @@ func (s *Service) track(ctx context.Context, st *devState, now time.Time) {
 			if st.groundSince.IsZero() {
 				st.groundSince = now
 			} else if now.Sub(st.groundSince) >= landedAfter {
-				s.endFlight(ctx, st, st.groundSince)
+				s.landed(ctx, st)
 			}
+		}
+	}
+
+	if airborne && s.Alerts != nil && now.Sub(st.lastVitals) >= pointEvery {
+		st.lastVitals = now
+		s.mu.Lock()
+		weak := s.weak[l.GatewaySN]
+		s.mu.Unlock()
+		if err := s.Alerts.OnVitals(ctx, l.SN, l.Battery, l.WindSpeed, weak, now); err != nil {
+			s.warn("vitals", err, "telemetry.vitals_alert")
 		}
 	}
 
@@ -300,8 +327,8 @@ func (s *Service) track(ctx context.Context, st *devState, now time.Time) {
 		if err := s.Tracks.InsertPoint(ctx, p); err != nil {
 			s.warn("point", err, "telemetry.point_insert")
 		}
-		if airborne && s.Fixes != nil {
-			if err := s.Fixes.OnFix(ctx, l.SN, *l.Lat, *l.Lng, now); err != nil {
+		if airborne && s.Alerts != nil {
+			if err := s.Alerts.OnFix(ctx, l.SN, *l.Lat, *l.Lng, now); err != nil {
 				s.warn("fix", err, "telemetry.zone_check")
 			}
 		}
@@ -360,6 +387,11 @@ func (s *Service) startFlight(ctx context.Context, st *devState, now time.Time) 
 	st.flightSaved = now
 	st.hasTrackPos = false
 	s.Log.Info().Str("aircraft_sn", l.SN).Str("flight_id", created.ID).Msg("telemetry.flight_started")
+	if s.Alerts != nil {
+		if err := s.Alerts.OnTakeoff(ctx, l.SN, now); err != nil {
+			s.warn("takeoff", err, "telemetry.takeoff_alert")
+		}
+	}
 }
 
 func (s *Service) saveFlight(ctx context.Context, st *devState, now time.Time) {
@@ -386,6 +418,18 @@ func (s *Service) endFlight(ctx context.Context, st *devState, at time.Time) {
 	st.groundSince = time.Time{}
 	st.hasTrackPos = false
 	st.live.FlightID = nil
+}
+
+// landed ends the flight of an aircraft that has stayed on the ground. st is locked.
+func (s *Service) landed(ctx context.Context, st *devState) {
+	at := st.groundSince
+	s.endFlight(ctx, st, at)
+	if st.flight != nil || s.Alerts == nil { // not saved: tried again later
+		return
+	}
+	if err := s.Alerts.OnLanded(ctx, st.live.SN, st.returning, at); err != nil {
+		s.warn("landed", err, "telemetry.landed_alert")
+	}
 }
 
 // Sweep marks silent devices offline, ends the flights of aircraft that went
@@ -429,7 +473,7 @@ func (s *Service) Sweep(ctx context.Context) {
 			case silent >= lostAfter:
 				s.endFlight(ctx, st, st.lastSeen)
 			case !st.groundSince.IsZero() && now.Sub(st.groundSince) >= landedAfter:
-				s.endFlight(ctx, st, st.groundSince)
+				s.landed(ctx, st)
 			}
 		}
 		forget := st.flight == nil && silent >= forgetAfter

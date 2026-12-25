@@ -122,7 +122,7 @@ func run(cfg config.Config, log zerolog.Logger) error {
 	eventSvc := events.New(fleetDevices{fleetSvc}, zones, alerts, log)
 	liveDeps := live.Deps{
 		Rows: live.NewStore(pool, cfg.WorkspaceID), Capacities: live.NewRedisCapacities(rdb),
-		Devices: fleetDevices{fleetSvc}, RTMPURL: cfg.RTMPPublicURL, Key: cfg.JWTKey, Log: log,
+		Devices: fleetDevices{fleetSvc}, RTMPURL: cfg.RTMPPublicURL, Key: cfg.JWTKey, Alerts: eventSvc, Log: log,
 	}
 	if mq != nil { // a nil *Client in the interface would not compare equal to nil
 		liveDeps.MQTT = mq

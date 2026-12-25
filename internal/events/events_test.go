@@ -56,7 +56,7 @@ func TestOnEvent(t *testing.T) {
 	const b = `{"code":"0x1B","device_type":"2-174-0","level":9}`
 
 	got := send("REMOTE1", "hms", `{"list":[`+a+`,`+a+`]}`)
-	if len(got) != 1 || got[0].SN != ac || got[0].Level != 2 || *got[0].Module != 3 || !strings.Contains(got[0].Message, "กำลังบิน") {
+	if len(got) != 1 || got[0].SN != ac || got[0].Level != 2 || *got[0].Module != 3 || !strings.Contains(got[0].Message, "HMS 0x16100083") {
 		t.Fatalf("first alarm: %+v", got)
 	}
 	if got = send("REMOTE1", "hms", `{"list":[`+a+`,`+b+`]}`); len(got) != 1 || got[0].SN != "REMOTE1" || got[0].Level != LevelWarning {
@@ -142,5 +142,40 @@ func TestOnFix(t *testing.T) {
 	}
 	if got = fix(in, repeatWithin); len(got) != 1 {
 		t.Fatalf("back inside later: %+v", got)
+	}
+}
+
+func TestOnVitals(t *testing.T) {
+	store := &fakeStore{}
+	svc := New(fakeFleet{}, nil, store, zerolog.Nop())
+	at := time.Now()
+	codes := func(battery int, wind float64, weak bool, after time.Duration) string {
+		t.Helper()
+		store.got, at = nil, at.Add(after)
+		if err := svc.OnVitals(context.Background(), "AIRCRAFT1", &battery, &wind, weak, at); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, e := range store.got {
+			out = append(out, e.Code)
+		}
+		return strings.Join(out, " ")
+	}
+	if err := svc.OnVitals(context.Background(), "AIRCRAFT1", nil, nil, false, at); err != nil || len(store.got) != 0 {
+		t.Fatalf("nothing reported: %v %+v", err, store.got)
+	}
+	if got := codes(batteryLow, windHigh-1, false, 0); got != "" {
+		t.Fatalf("at the limits: %s", got)
+	}
+	if got := codes(batteryLow-1, windHigh, true, time.Second); got != "battery_low wind_high link_weak" {
+		t.Fatalf("all: %s", got)
+	}
+	for b := batteryLow - 2; b > batteryLow-10; b-- { // still low is one event, whatever the reading
+		if got := codes(b, 0, false, time.Minute); got != "" {
+			t.Fatalf("repeated at %d: %s", b, got)
+		}
+	}
+	if got := codes(20, 0, false, repeatWithin); got != "battery_low" {
+		t.Fatalf("next flight: %s", got)
 	}
 }

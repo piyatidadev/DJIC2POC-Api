@@ -47,6 +47,8 @@ type Live struct {
 	GPSCount  *int     `json:"gps_count,omitempty"`
 	HomeDist  *float64 `json:"home_distance,omitempty"` // m
 
+	WindSpeed *float64 `json:"-"` // 0.1 m/s, for alerts only
+
 	Airborne bool    `json:"airborne"`
 	FlightID *string `json:"flight_id,omitempty"`
 }
@@ -73,8 +75,13 @@ type OSD struct {
 	AttitudeHead    *float64 `json:"attitude_head"`
 	ModeCode        *int     `json:"mode_code"`
 	HomeDistance    *float64 `json:"home_distance"`
+	WindSpeed       *float64 `json:"wind_speed"`       // 0.1 m/s
 	CapacityPercent *int     `json:"capacity_percent"` // remote controller
-	Battery         *struct {
+	WirelessLink    *struct {
+		SDRQuality *int `json:"sdr_quality"` // 0 to 5
+		LTEQuality int  `json:"4g_quality"`  // 0 to 5, 0 without a dongle
+	} `json:"wireless_link"` // remote controller
+	Battery *struct {
 		CapacityPercent *int `json:"capacity_percent"`
 	} `json:"battery"`
 	PositionState *struct {
@@ -110,6 +117,7 @@ func (l *Live) Merge(o OSD) {
 	set(&l.VSpeed, o.VerticalSpeed)
 	set(&l.Heading, o.AttitudeHead)
 	set(&l.HomeDist, o.HomeDistance)
+	set(&l.WindSpeed, o.WindSpeed)
 	setInt(&l.ModeCode, o.ModeCode)
 	setInt(&l.Battery, o.CapacityPercent)
 	if o.Battery != nil {

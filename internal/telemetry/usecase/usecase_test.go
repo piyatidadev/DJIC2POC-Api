@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -323,16 +324,80 @@ func TestSnapshotFiltersSuspended(t *testing.T) {
 	}
 }
 
-type fakeFixes struct{ got []string }
+type fakeAlerts struct{ got, flights, vitals []string }
 
-func (f *fakeFixes) OnFix(_ context.Context, sn string, lat, lng float64, _ time.Time) error {
+func (f *fakeAlerts) OnFix(_ context.Context, sn string, lat, lng float64, _ time.Time) error {
 	f.got = append(f.got, fmt.Sprint(sn, lat, lng))
 	return errors.New("only logged")
 }
 
+func (f *fakeAlerts) OnVitals(_ context.Context, sn string, battery *int, wind *float64, weak bool, _ time.Time) error {
+	f.vitals = append(f.vitals, fmt.Sprint(sn, " ", *battery, " ", wind != nil && *wind == 120, " ", weak))
+	return nil
+}
+
+func (f *fakeAlerts) OnTakeoff(_ context.Context, sn string, _ time.Time) error {
+	f.flights = append(f.flights, "up")
+	return nil
+}
+
+func (f *fakeAlerts) OnLanded(_ context.Context, sn string, home bool, _ time.Time) error {
+	f.flights = append(f.flights, fmt.Sprint("down ", home))
+	return nil
+}
+
+func TestFlightAlerts(t *testing.T) {
+	e, f := newEnv(), &fakeAlerts{}
+	e.svc.Alerts = f
+	fly := func(modes ...int) {
+		for _, m := range modes {
+			e.osd(acSN, acOSD(14, 100, 10, m))
+			e.now = e.now.Add(time.Second)
+		}
+		e.osd(acSN, acOSD(14, 100, 0, domain.ModeStandby))
+		e.now = e.now.Add(landedAfter)
+	}
+	fly(domain.ModeManual, domain.ModeAutoRTH, domain.ModeAutoLanding)
+	e.osd(acSN, acOSD(14, 100, 0, domain.ModeStandby))
+	fly(domain.ModeAutoRTH, domain.ModeManual, domain.ModeAutoLanding) // the pilot took over
+	e.svc.Sweep(context.Background())
+	fly(domain.ModeAutoRTH)
+	e.osd(acSN, acOSD(14, 100, 10, domain.ModeManual)) // up again before the flight was cut
+	e.now = e.now.Add(lostAfter)
+	e.svc.Sweep(context.Background()) // lost in the air is no landing
+	if got := strings.Join(f.flights, ","); got != "up,down true,up,down false,up" {
+		t.Fatal(got)
+	}
+}
+
+func TestVitals(t *testing.T) {
+	e, f := newEnv(), &fakeAlerts{}
+	e.svc.Alerts = f
+	link := func(sdr, lte int) {
+		e.osd(rcSN, map[string]any{"wireless_link": map[string]any{"sdr_quality": sdr, "4g_quality": lte}})
+	}
+	send := func(mode int) {
+		o := acOSD(0, 0, 10, mode) // needs no GPS
+		o["wind_speed"] = 120
+		for range 5 { // 5 Hz for a second
+			e.osd(acSN, o)
+			e.now = e.now.Add(200 * time.Millisecond)
+		}
+	}
+	send(domain.ModeStandby)
+	link(1, 0)
+	send(domain.ModeManual)
+	link(1, 4)
+	send(domain.ModeManual)
+	want := acSN + " 80 true true," + acSN + " 80 true false"
+	if got := strings.Join(f.vitals, ","); got != want {
+		t.Fatal(got)
+	}
+}
+
 func TestFixesOnlyWhileFlying(t *testing.T) {
-	e, f := newEnv(), &fakeFixes{}
-	e.svc.Fixes = f
+	e, f := newEnv(), &fakeAlerts{}
+	e.svc.Alerts = f
 	e.osd(acSN, acOSD(14, 100, 0, domain.ModeStandby))
 	e.osd(rcSN, acOSD(14, 100, 50, domain.ModeManual))
 	e.now = e.now.Add(time.Second)

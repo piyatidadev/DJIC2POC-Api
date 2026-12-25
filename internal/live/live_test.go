@@ -300,3 +300,24 @@ func TestStopSilentController(t *testing.T) {
 		t.Fatalf("starting: %v %s", err, f.rows[0].Status)
 	}
 }
+
+type alertLog []string
+
+func (a *alertLog) OnLiveStart(_ context.Context, sn string, _ time.Time) error {
+	*a = append(*a, sn)
+	return errors.New("only logged")
+}
+
+func TestStartAlert(t *testing.T) {
+	f, s := setup()
+	var got alertLog
+	s.Alerts = &got
+	if _, err := s.Start(context.Background(), acSN, 3, "u", "op"); err != nil || len(got) != 1 || got[0] != acSN {
+		t.Fatalf("%v %v", got, err)
+	}
+	refused := 1
+	f.result = &refused
+	if _, err := s.Start(context.Background(), acSN, 3, "u", "op"); err == nil || len(got) != 1 {
+		t.Fatalf("refused: %v %v", got, err)
+	}
+}

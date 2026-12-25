@@ -22,6 +22,8 @@ import (
 type fake struct {
 	filter events.Filter
 	acked  bool
+	upTo   int64
+	level  *int
 	audits []audit.Entry
 }
 
@@ -38,6 +40,15 @@ func (f *fake) Ack(_ context.Context, id int64, _ string) (string, bool, error) 
 	first := !f.acked
 	f.acked = true
 	return "SN1", first, nil
+}
+
+func (f *fake) AckAll(_ context.Context, upTo int64, level *int, _ string) (int64, error) {
+	first := f.upTo == 0
+	f.upTo, f.level = upTo, level
+	if first {
+		return 2, nil
+	}
+	return 0, nil
 }
 
 func (f *fake) Record(_ context.Context, e audit.Entry) error {
@@ -71,15 +82,15 @@ func TestAlerts(t *testing.T) {
 	if code, _ := call("", http.MethodGet, ""); code != 401 {
 		t.Fatalf("no token: %d", code)
 	}
-	code, body := call(domain.RoleViewer, http.MethodGet, "?level=0&limit=1&cursor=20")
-	if code != 200 || !strings.Contains(body, `"next_cursor":"9"`) || f.filter.Level == nil || *f.filter.Level != 0 || f.filter.After != 20 {
+	code, body := call(domain.RoleViewer, http.MethodGet, "?level=0&unacked=true&limit=1&cursor=20")
+	if code != 200 || !strings.Contains(body, `"next_cursor":"9"`) || f.filter.Level == nil || *f.filter.Level != 0 || !f.filter.Unacked || f.filter.After != 20 {
 		t.Fatalf("%d %s %+v", code, body, f.filter)
 	}
-	if code, body = call(domain.RoleViewer, http.MethodGet, "?limit=9999"); code != 200 || f.filter.Level != nil ||
+	if code, body = call(domain.RoleViewer, http.MethodGet, "?limit=9999"); code != 200 || f.filter.Level != nil || f.filter.Unacked ||
 		f.filter.Limit != limitMax+1 || !strings.Contains(body, `"next_cursor":null`) {
 		t.Fatalf("%d %s %+v", code, body, f.filter)
 	}
-	for _, q := range []string{"level=3", "level=x", "limit=0", "cursor=x", "cursor=-1"} {
+	for _, q := range []string{"level=3", "level=x", "unacked=x", "limit=0", "cursor=x", "cursor=-1"} {
 		if code, _ := call(domain.RoleViewer, http.MethodGet, "?"+q); code != 400 {
 			t.Errorf("%s: %d", q, code)
 		}
@@ -100,5 +111,22 @@ func TestAlerts(t *testing.T) {
 		if code, _ := call(domain.RoleOperator, http.MethodPost, "/"+id+"/ack"); code != 404 {
 			t.Errorf("%s: %d", id, code)
 		}
+	}
+
+	if code, _ := call(domain.RoleViewer, http.MethodPost, "/ack?up_to=9"); code != 403 || f.upTo != 0 {
+		t.Fatalf("viewer ack all: %d", code)
+	}
+	for _, q := range []string{"", "?up_to=0", "?up_to=x", "?up_to=9&level=3"} {
+		if code, _ := call(domain.RoleOperator, http.MethodPost, "/ack"+q); code != 400 || f.upTo != 0 {
+			t.Errorf("ack all %q: %d", q, code)
+		}
+	}
+	for range 2 { // the second one finds nothing and is not audited
+		if code, _ := call(domain.RoleOperator, http.MethodPost, "/ack?up_to=9&level=2"); code != 204 || f.upTo != 9 || f.level == nil || *f.level != 2 {
+			t.Fatalf("ack all: %d %+v", code, f)
+		}
+	}
+	if len(f.audits) != 2 || f.audits[1].Action != audit.ActionAlertAck || f.audits[1].Detail["count"] != int64(2) {
+		t.Fatalf("ack all audit: %+v", f.audits)
 	}
 }

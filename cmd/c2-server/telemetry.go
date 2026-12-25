@@ -36,7 +36,7 @@ type telemetryModule struct {
 // WebSocket still works but nothing arrives on it. sinks are the other
 // modules that listen on the same bridge.
 func startTelemetry(ctx context.Context, log zerolog.Logger, pool *pgxpool.Pool, rdb *redis.Client,
-	mq *mqttx.Client, fleet *fleetusecase.Service, workspaceID string, fixes teleusecase.Fixes, sinks map[mqttbridge.Kind]mqttbridge.Sink,
+	mq *mqttx.Client, fleet *fleetusecase.Service, workspaceID string, alerts teleusecase.Alerts, sinks map[mqttbridge.Kind]mqttbridge.Sink,
 ) (*telemetryModule, error) {
 	h := hub.New(256)
 	svc := teleusecase.New(teleusecase.Deps{
@@ -44,7 +44,7 @@ func startTelemetry(ctx context.Context, log zerolog.Logger, pool *pgxpool.Pool,
 		Latest:  telerepo.NewLatest(rdb),
 		Tracks:  telerepo.NewTracks(pool),
 		Hub:     h,
-		Fixes:   fixes,
+		Alerts:  alerts,
 		Log:     log,
 	})
 	if mq != nil {

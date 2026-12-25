@@ -1,6 +1,7 @@
 // Package events stores device events (HMS alarms, return to home, stick
-// control lost) from thing/product/{gateway_sn}/events, and flights that break
-// the zones, in hms_event.
+// control lost) from thing/product/{gateway_sn}/events, flights that break the
+// zones, takeoffs, landings, low battery, strong wind, weak video link and
+// started live video, in hms_event.
 // Service receives them; Store and the handler package serve /api/v1/alerts.
 package events
 
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +35,15 @@ const (
 
 	codeNoFly       = "zone_nofly"
 	codeOutsideZone = "zone_outside"
+	codeTakeoff     = "flight_started"
+	codeLanded      = "flight_ended"
+	codeBattery     = "battery_low"
+	codeWind        = "wind_high"
+	codeLink        = "link_weak"
+	codeLive        = "live_start_push"
+
+	batteryLow = 45  // percent (doc)
+	windHigh   = 100 // 0.1 m/s; the Matrice 4 series is rated for 12 m/s
 
 	maxAlarms  = 20 // DJI's limit per hms message
 	maxCodeLen = 64
@@ -45,7 +56,7 @@ const (
 type Event struct {
 	SN      string
 	Level   int
-	Code    string // DJI alarm code, the method for events that have none, or zone_*
+	Code    string // DJI alarm code, the method for events that have none, or a code* above
 	Module  *int16
 	Message string
 	TS      time.Time
@@ -108,11 +119,12 @@ func (s *Service) OnEvent(ctx context.Context, m mqttbridge.Message) {
 func (s *Service) onHMS(ctx context.Context, m mqttbridge.Message) error {
 	var d struct {
 		List []struct {
-			Level      int    `json:"level"`
-			Module     *int16 `json:"module"`
-			Code       string `json:"code"`
-			DeviceType string `json:"device_type"`
-			InTheSky   int    `json:"in_the_sky"`
+			Level      int     `json:"level"`
+			Module     *int16  `json:"module"`
+			Code       string  `json:"code"`
+			DeviceType string  `json:"device_type"`
+			InTheSky   int     `json:"in_the_sky"`
+			Args       hmsArgs `json:"args"`
 		} `json:"list"`
 	}
 	if err := json.Unmarshal(m.Data, &d); err != nil {
@@ -135,18 +147,18 @@ func (s *Service) onHMS(ctx context.Context, m mqttbridge.Message) error {
 		if sn == "" || a.Code == "" || len(a.Code) > maxCodeLen {
 			continue
 		}
+		message := hmsMessage(a.Code, a.InTheSky == 1, a.Args)
 		key := sn + " " + a.Code
+		if a.Args.Sensor != nil { // the left and the right battery are two alarms
+			key += " " + strconv.Itoa(*a.Args.Sensor)
+		}
 		if now[key] {
 			continue
 		}
 		if !before[key] {
-			where := "อยู่บนพื้น"
-			if a.InTheSky == 1 {
-				where = "กำลังบิน"
-			}
 			if err := s.store.Insert(ctx, Event{
 				SN: sn, Level: min(max(a.Level, LevelNotice), LevelWarning), Code: a.Code, Module: a.Module,
-				Message: fmt.Sprintf("อุปกรณ์แจ้งเตือน HMS รหัส %s (%s)", a.Code, where), TS: m.Received,
+				Message: message, TS: m.Received,
 			}); err != nil {
 				errs = append(errs, err) // not remembered, so the next message tries again
 				continue
@@ -186,6 +198,44 @@ func (s *Service) OnFix(ctx context.Context, sn string, lat, lng float64, at tim
 		return nil
 	}
 	return s.notice(ctx, e)
+}
+
+// OnVitals checks what a flying, approved aircraft reports, once a second;
+// nil = not reported. wind is in 0.1 m/s.
+func (s *Service) OnVitals(ctx context.Context, sn string, battery *int, wind *float64, weakLink bool, at time.Time) error {
+	var errs []error
+	// The messages hold no reading: notice tells repeats apart by their text.
+	if battery != nil && *battery < batteryLow {
+		errs = append(errs, s.notice(ctx, Event{SN: sn, Level: LevelCaution, Code: codeBattery, TS: at,
+			Message: fmt.Sprintf("แบตเตอรี่ต่ำกว่า %d%% แนะนำวางแผนกลับจุดขึ้นบิน", batteryLow)}))
+	}
+	if wind != nil && *wind >= windHigh {
+		errs = append(errs, s.notice(ctx, Event{SN: sn, Level: LevelCaution, Code: codeWind, TS: at,
+			Message: "ลมแรงที่ระดับความสูงปัจจุบัน"}))
+	}
+	if weakLink {
+		errs = append(errs, s.notice(ctx, Event{SN: sn, Level: LevelWarning, Code: codeLink, TS: at,
+			Message: "สัญญาณภาพอ่อน ภาพอาจหยุดชั่วคราว"}))
+	}
+	return errors.Join(errs...)
+}
+
+// OnTakeoff and OnLanded store the ends of a flight, each heard once.
+func (s *Service) OnTakeoff(ctx context.Context, sn string, at time.Time) error {
+	return s.store.Insert(ctx, Event{SN: sn, Level: LevelNotice, Code: codeTakeoff, Message: "ขึ้นบินแล้ว", TS: at})
+}
+
+func (s *Service) OnLanded(ctx context.Context, sn string, returnedHome bool, at time.Time) error {
+	msg := "ลงจอดแล้ว"
+	if returnedHome {
+		msg = "กลับจุดขึ้นบินและลงจอดแล้ว"
+	}
+	return s.store.Insert(ctx, Event{SN: sn, Level: LevelNotice, Code: codeLanded, Message: msg, TS: at})
+}
+
+// OnLiveStart hears that the controller accepted a live_start_push.
+func (s *Service) OnLiveStart(ctx context.Context, sn string, at time.Time) error {
+	return s.store.Insert(ctx, Event{SN: sn, Level: LevelNotice, Code: codeLive, Message: "เริ่มส่งภาพสด RTMP สำเร็จ", TS: at})
 }
 
 // notice stores e unless the same one was heard within repeatWithin.

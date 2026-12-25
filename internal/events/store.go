@@ -15,9 +15,10 @@ var ErrNotFound = apperr.New(apperr.NotFound, "alert_not_found", "ไม่พ�
 
 // Filter selects rows for the alerts screen.
 type Filter struct {
-	Level *int  // nil = any
-	After int64 // keyset: rows older than this id; 0 = from the newest
-	Limit int
+	Level   *int  // nil = any
+	Unacked bool  // only rows nobody acknowledged yet
+	After   int64 // keyset: rows older than this id; 0 = from the newest
+	Limit   int
 }
 
 // Alert is one hms_event row as the console shows it.
@@ -56,8 +57,9 @@ func (s *Store) List(ctx context.Context, f Filter) ([]Alert, error) {
 		WHERE d.workspace_id = $1
 		  AND ($2::int IS NULL OR h.level = $2)
 		  AND ($3::bigint = 0 OR (h.ts, h.id) < (SELECT c.ts, c.id FROM hms_event c WHERE c.id = $3))
+		  AND (NOT $5::bool OR h.ack_at IS NULL)
 		ORDER BY h.ts DESC, h.id DESC LIMIT $4`,
-		s.workspaceID, f.Level, f.After, f.Limit)
+		s.workspaceID, f.Level, f.After, f.Limit, f.Unacked)
 	if err != nil {
 		return nil, err
 	}
@@ -83,4 +85,16 @@ func (s *Store) Ack(ctx context.Context, id int64, userID string) (sn string, fi
 		return "", false, ErrNotFound
 	}
 	return sn, false, err
+}
+
+// AckAll marks every waiting alert up to id upTo as seen by userID, of one
+// level or (nil) any, and returns how many. Newer ones, which the user has not
+// seen yet, keep waiting.
+func (s *Store) AckAll(ctx context.Context, upTo int64, level *int, userID string) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE hms_event h SET ack_by = $2::uuid, ack_at = now() FROM device d
+		WHERE h.id <= $1 AND h.ack_at IS NULL AND d.sn = h.sn AND d.workspace_id = $3
+		  AND ($4::int IS NULL OR h.level = $4)`,
+		upTo, userID, s.workspaceID, level)
+	return tag.RowsAffected(), err
 }

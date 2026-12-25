@@ -16,7 +16,7 @@ Design reference: `DJI_C2_POC_design.html` (14 Dec 2026).
 | fleet: pairing codes, bind, update_topo, approve/reject/suspend, MQTT users | live: DVR recordings |
 | live: open and close video (RTMP into SRS), lens switching, stream keys and play tokens; WebRTC, HTTP-FLV, HLS out | |
 | geo: flight zones (allowed, no-fly), `/zones` (every role reads, admin edits); flying in a no-fly zone or outside the allowed ones raises an alert | |
-| events: HMS alarms, other device events and zone breaches, `GET /alerts`, acknowledge | |
+| events: HMS alarms, other device events, zone breaches, takeoff/landing, battery, wind and video link, `GET /alerts`, acknowledge | |
 | telemetry: live status, flights, `GET /flights` and `/flights/{id}/track` | |
 | media: Pilot 2 uploads to MinIO (STS), thumbnails, photos page API | |
 | compose (traefik, postgres+postgis, redis, mosquitto, c2-server, web), CI | |
