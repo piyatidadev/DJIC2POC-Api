@@ -42,7 +42,9 @@ test:
     POSTGRES_PASSWORD: c2
     TEST_PG_DSN: postgres://c2:c2@postgres:5432/c2_test?sslmode=disable
   script:
-    - test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+    # tracked files only: the module cache in .go/ is not ours to format
+    - files=$(git ls-files '*.go')
+    - test -z "$(gofmt -l $files)" || (gofmt -l $files && exit 1)
     - go vet ./... && go vet -tags integration ./...
     - go test -race -count=1 ./...
     - for i in $(seq 60); do (echo > /dev/tcp/postgres/5432) 2>/dev/null && break; sleep 1; done
