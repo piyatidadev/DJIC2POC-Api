@@ -62,7 +62,7 @@ compose-config:
     - docker compose -f deploy/compose.yaml -f deploy/compose.dev.yaml --env-file deploy/.env.dev config -q
     - docker compose -f Docker-compose.yaml config -q   # the one-command dev stack at the root
 
-image:
+build-image:
   stage: build
   image: docker:27
   services: [docker:27-dind]
