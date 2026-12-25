@@ -50,6 +50,9 @@ type Handler struct {
 	issuer  *token.Issuer
 	check   token.RevocationCheck // may be nil
 	log     zerolog.Logger
+
+	// Controls lists the open control sessions for the snapshot; may be nil.
+	Controls func() any
 }
 
 func New(snap Snapshotter, hist History, h *hub.Hub, t Tickets, iss *token.Issuer, check token.RevocationCheck, log zerolog.Logger) *Handler {
@@ -127,10 +130,13 @@ func (h *Handler) upgrade(c *fiber.Ctx) error {
 
 // wsMsg is a server → browser message.
 type wsMsg struct {
-	Type  string        `json:"type"` // snapshot | live | offline
+	Type  string        `json:"type"` // snapshot | live | offline | control
 	SN    string        `json:"sn,omitempty"`
 	Data  *domain.Live  `json:"data,omitempty"`
 	Items []domain.Live `json:"items,omitempty"`
+
+	Control  any `json:"control,omitempty"`  // control
+	Controls any `json:"controls,omitempty"` // snapshot
 }
 
 func (h *Handler) serve(conn *websocket.Conn) {
@@ -179,7 +185,11 @@ func (h *Handler) serve(conn *websocket.Conn) {
 	if items == nil {
 		items = []domain.Live{}
 	}
-	if err := write(wsMsg{Type: "snapshot", Items: items}); err != nil {
+	first := wsMsg{Type: "snapshot", Items: items}
+	if h.Controls != nil {
+		first.Controls = h.Controls()
+	}
+	if err := write(first); err != nil {
 		return
 	}
 	log.Debug().Msg("telemetry.ws.open")
@@ -197,7 +207,7 @@ func (h *Handler) serve(conn *websocket.Conn) {
 				closeWith(CloseSlow, "slow consumer")
 				return
 			}
-			if err := write(wsMsg{Type: e.Type, SN: e.SN, Data: e.Live}); err != nil {
+			if err := write(wsMsg{Type: e.Type, SN: e.SN, Data: e.Live, Control: e.Control}); err != nil {
 				return
 			}
 		case <-ping.C:

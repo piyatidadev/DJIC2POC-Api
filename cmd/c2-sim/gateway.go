@@ -21,10 +21,25 @@ type gateway struct {
 	log     *slog.Logger
 	replies chan string // tid of each status_reply
 	video   *video
+	pilot   *pilot
 }
 
 func connectGateway(ctx context.Context, broker string, p *pairState, o options, log *slog.Logger) (*gateway, error) {
 	g := &gateway{p: p, o: o, log: log, replies: make(chan string, 8), video: &video{ctx: ctx, o: o, log: log}}
+	g.pilot = newPilot(g)
+	// Not on paho's callback, because some answers wait for the flight or a new
+	// connection; one at a time, so a stop never overtakes a fly-to.
+	services := make(chan []byte, 64)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case b := <-services:
+				g.onService(ctx, b)
+			}
+		}
+	}()
 	opts := mqtt.NewClientOptions().
 		AddBroker(broker).
 		SetClientID(p.RCSN). // Pilot 2 uses the SN as client id
@@ -46,7 +61,9 @@ func connectGateway(ctx context.Context, broker string, p *pairState, o options,
 				default:
 				}
 			})
-			c.Subscribe("thing/product/"+p.RCSN+"/services", 1, func(_ mqtt.Client, m mqtt.Message) { g.onService(ctx, m.Payload()) })
+			c.Subscribe("thing/product/"+p.RCSN+"/services", 1, func(_ mqtt.Client, m mqtt.Message) {
+				services <- m.Payload()
+			})
 		}).
 		SetConnectionLostHandler(func(_ mqtt.Client, err error) {
 			// Mosquitto drops a client whose ACLs change (first update_topo
@@ -70,6 +87,7 @@ func connectGateway(ctx context.Context, broker string, p *pairState, o options,
 
 func (g *gateway) close() {
 	g.video.stop()
+	g.pilot.exitDRC(context.Background())
 	g.c.Disconnect(500)
 }
 

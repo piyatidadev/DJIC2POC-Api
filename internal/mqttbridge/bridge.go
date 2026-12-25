@@ -25,7 +25,7 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// Kind is the last topic level of thing/product/{sn}/{kind}.
+// Kind is the rest of thing/product/{sn}/{kind}.
 type Kind string
 
 const (
@@ -34,19 +34,23 @@ const (
 	KindEvents        Kind = "events"
 	KindRequests      Kind = "requests"
 	KindServicesReply Kind = "services_reply"
+	KindDRCUp         Kind = "drc/up"
 )
 
 // Message is one device message.
 type Message struct {
-	SN       string // device the message is about (topic)
-	Kind     Kind
-	Gateway  string // controller that sent it; equals SN for the controller's own data
-	TID      string
-	BID      string
-	Method   string
-	DeviceTS time.Time // envelope timestamp (device clock), zero if missing
-	Received time.Time // server time
-	Data     json.RawMessage
+	SN      string // device the message is about (topic)
+	Kind    Kind
+	Gateway string // controller that sent it; equals SN for the controller's own data
+	TID     string
+	BID     string
+	Method  string
+	Seq     int64 // drc/up only: number of the drc/down message it answers
+	// NeedReply: the controller expects an events_reply.
+	NeedReply bool
+	DeviceTS  time.Time // envelope timestamp (device clock), zero if missing
+	Received  time.Time // server time
+	Data      json.RawMessage
 }
 
 // Sink handles one message. It runs on a bridge worker: keep it short.
@@ -112,13 +116,15 @@ type envelope struct {
 	Timestamp int64           `json:"timestamp"`
 	Method    string          `json:"method"`
 	Gateway   string          `json:"gateway"`
+	Seq       int64           `json:"seq"`
+	NeedReply int             `json:"need_reply"`
 	Data      json.RawMessage `json:"data"`
 }
 
 // ParseTopic returns {sn} and {kind} of thing/product/{sn}/{kind}.
 func ParseTopic(topic string) (sn string, k Kind, ok bool) {
-	p := strings.Split(topic, "/")
-	if len(p) != 4 || p[0] != "thing" || p[1] != "product" || !validSN(p[2]) {
+	p := strings.SplitN(topic, "/", 4)
+	if len(p) != 4 || (strings.Contains(p[3], "/") && Kind(p[3]) != KindDRCUp) || p[0] != "thing" || p[1] != "product" || !validSN(p[2]) {
 		return "", "", false
 	}
 	return p[2], Kind(p[3]), true
@@ -154,7 +160,7 @@ func Decode(topic string, payload []byte, received time.Time) (Message, bool) {
 		gw = sn
 	}
 	m := Message{
-		SN: sn, Kind: k, Gateway: gw, TID: env.TID, BID: env.BID, Method: env.Method,
+		SN: sn, Kind: k, Gateway: gw, TID: env.TID, BID: env.BID, Method: env.Method, Seq: env.Seq, NeedReply: env.NeedReply == 1,
 		Received: received, Data: env.Data,
 	}
 	if env.Timestamp > 0 {

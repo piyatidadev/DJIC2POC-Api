@@ -21,11 +21,11 @@ type Filter struct {
 // part of the action before the dot.
 const TypeDenied = "denied"
 
-var deniedActions = []string{ActionLoginFailed, ActionLoginLocked, ActionRefreshReuse, ActionBindFailed}
+var deniedActions = []string{ActionLoginFailed, ActionLoginLocked, ActionRefreshReuse, ActionBindFailed, ActionControlBlocked}
 
 func ValidType(t string) bool {
 	switch t {
-	case "", "auth", "user", "fleet", "alert", "zone", "live", TypeDenied:
+	case "", "auth", "user", "fleet", "alert", "zone", "live", "control", TypeDenied:
 		return true
 	}
 	return false

@@ -650,10 +650,12 @@ paths:
       description: |
         Server → browser JSON text messages:
         - `{"type":"snapshot","items":[Live…]}` first, every approved device
-          heard from in the last 60 s;
+          heard from in the last 60 s, and the open control sessions in `controls`;
         - `{"type":"live","sn":"…","data":Live}` at most 5 times a second per
           device;
-        - `{"type":"offline","sn":"…"}` after 30 s without osd.
+        - `{"type":"offline","sn":"…"}` after 30 s without osd;
+        - `{"type":"control","sn":"…","control":ControlSession}` when a control
+          session starts, changes or ends.
 
         Ping every 25 s. Close codes: 4401 the user's session ended (refresh
         the token, get a new ticket); 4408 the browser fell behind
@@ -721,7 +723,7 @@ paths:
         - { name: from, in: query, description: "ts >= from (RFC 3339)", schema: { type: string, format: date-time } }
         - { name: to, in: query, description: "ts < to (RFC 3339)", schema: { type: string, format: date-time } }
         - { name: user, in: query, description: "exact username, any case; also finds names tried in failed logins", schema: { type: string } }
-        - { name: type, in: query, description: "module of the action; `denied` = failed or locked logins, reused refresh tokens and failed binds", schema: { type: string, enum: [auth, user, fleet, alert, zone, live, denied] } }
+        - { name: type, in: query, description: "module of the action; `denied` = failed or locked logins, reused refresh tokens, failed binds and flights that failed the checks", schema: { type: string, enum: [auth, user, fleet, alert, zone, live, control, denied] } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
         - { name: cursor, in: query, schema: { type: string } }
       responses:
@@ -817,6 +819,174 @@ paths:
                   hls: { type: string, description: HLS playlist }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+
+  /control/sessions:
+    post:
+      summary: Ask the pilot for flight control of an aircraft (operator)
+      description: "Returns once the controller shows the question. The pilot's answer (60 s) arrives over the WebSocket."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [aircraft_sn], properties: { aircraft_sn: { type: string } } }
+      responses:
+        "201":
+          description: Waiting for the pilot
+          content: { application/json: { schema: { $ref: "#/components/schemas/ControlSession" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /control/sessions/{id}:
+    delete:
+      summary: Give control back to the pilot, or cancel the request (its holder, or an admin)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Released }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /control/sessions/{id}/check:
+    post:
+      summary: Check a target without sending anything (holder)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/ControlTarget" } } }
+      responses:
+        "200":
+          description: Every check, passed or not
+          content: { application/json: { schema: { $ref: "#/components/schemas/ControlPlan" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /control/sessions/{id}/flyto:
+    post:
+      summary: "Fly to a point (holder), `fly_to_point`"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/ControlTarget" } } }
+      responses:
+        "200":
+          description: Accepted, or `timeout` when the controller did not answer in 10 s
+          content: { application/json: { schema: { $ref: "#/components/schemas/ControlCommand" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    put:
+      summary: "Change the point of the flight under way (holder), `fly_to_point_update`"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/ControlTarget" } } }
+      responses:
+        "200":
+          description: Accepted, or `timeout` when the controller did not answer in 10 s
+          content: { application/json: { schema: { $ref: "#/components/schemas/ControlCommand" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /control/sessions/{id}/flyto/stop:
+    post:
+      summary: "Stop and hover (holder), `fly_to_point_stop`"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Accepted, or `timeout` when the controller did not answer in 10 s
+          content: { application/json: { schema: { $ref: "#/components/schemas/ControlCommand" } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /control/sessions/{id}/takeoff:
+    post:
+      summary: "Take off and fly to a point (holder), `takeoff_to_point`; needs `CONTROL_TAKEOFF_ENABLED`"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/ControlTarget" } } }
+      responses:
+        "200":
+          description: Accepted, or `timeout` when the controller did not answer in 10 s
+          content: { application/json: { schema: { $ref: "#/components/schemas/ControlCommand" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /control/sessions/{id}/rth:
+    post:
+      summary: "Return home (holder), `return_home`"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Accepted, or `timeout` when the controller did not answer in 10 s
+          content: { application/json: { schema: { $ref: "#/components/schemas/ControlCommand" } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /control/sessions/{id}/rth/cancel:
+    post:
+      summary: "Cancel the return (holder), `return_home_cancel`"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Accepted, or `timeout` when the controller did not answer in 10 s
+          content: { application/json: { schema: { $ref: "#/components/schemas/ControlCommand" } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /control/sessions/{id}/camera:
+    post:
+      summary: "Main camera over the DRC link (holder)"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/ControlCamera" } } }
+      responses:
+        "200":
+          description: Accepted, or `timeout` when the controller did not answer in 10 s
+          content: { application/json: { schema: { $ref: "#/components/schemas/ControlCommand" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
 
   /devices/{sn}/live/start:
     post:
@@ -943,6 +1113,57 @@ components:
     pilotToken: { type: apiKey, in: header, name: X-Auth-Token }
 
   schemas:
+    ControlTarget:
+      type: object
+      required: [lat, lng, height_agl, max_speed]
+      properties:
+        lat: { type: number }
+        lng: { type: number }
+        height_agl: { type: number, minimum: 20, maximum: 120, description: m above the takeoff point }
+        max_speed: { type: integer, minimum: 1, maximum: 12, description: m/s }
+    ControlPlan:
+      type: object
+      properties:
+        ok: { type: boolean }
+        method: { type: string, enum: [fly_to_point, takeoff_to_point] }
+        checks: { type: array, items: { type: object, properties: { ok: { type: boolean }, text: { type: string } } } }
+        takeoff_ellipsoid: { type: number, description: WGS84 height of the takeoff point (m) }
+        target_ellipsoid: { type: number, description: WGS84 height sent to DJI (m) }
+    ControlCommand:
+      type: object
+      properties:
+        tid: { type: string, format: uuid, description: row in command_log }
+        method: { type: string }
+        status: { type: string, enum: [ok, timeout] }
+    ControlCamera:
+      type: object
+      required: [action]
+      properties:
+        action: { type: string, enum: [photo, gimbal_reset, zoom] }
+        zoom_factor: { type: number, minimum: 2, maximum: 200, description: zoom only }
+    ControlSession:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        aircraft_sn: { type: string }
+        rc_sn: { type: string }
+        holder: { type: string, description: username }
+        state: { type: string, enum: [requested, authorized, ended] }
+        started_at: { type: string, format: date-time }
+        end_reason:
+          type: string
+          enum: [released, released_by_admin, pilot_denied, pilot_timeout, pilot_revoked, link_lost, server_restart, controller_no_reply, drc_failed, access_revoked]
+        task:
+          description: The flight to a point under way, or the last one
+          allOf:
+            - { $ref: "#/components/schemas/ControlTarget" }
+            - type: object
+              properties:
+                id: { type: string }
+                kind: { type: string, enum: [flyto, takeoff] }
+                status: { type: string, description: "sent, timeout, or DJI's status (wayline_progress, wayline_ok, wayline_cancel, wayline_failed, task_ready, task_finish)" }
+                remaining_distance: { type: number }
+                remaining_time: { type: number }
     ZonePolygon:
       type: object
       description: GeoJSON Polygon with one closed ring of 3 to 500 corners that does not cross itself

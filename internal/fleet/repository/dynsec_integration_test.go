@@ -182,6 +182,42 @@ func TestDynSecAgainstMosquitto(t *testing.T) {
 		t.Fatal("aircraft osd must be refused after RevokeAircraft")
 	}
 
+	// The DRC login reaches the controller's drc topics and nothing else.
+	user, _, err := d.GrantDRC(ctx, rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, pw, err := d.GrantDRC(ctx, rc) // again: a fresh password
+	if err != nil {
+		t.Fatal(err)
+	}
+	drc, err := pilotClient(url, user, pw)
+	if err != nil {
+		t.Fatalf("drc login: %v", err)
+	}
+	drc.Publish("thing/product/"+rc+"/drc/up", 0, false, []byte(`{}`)).WaitTimeout(2 * time.Second)
+	drc.Publish("thing/product/"+rc+"/osd", 0, false, []byte(`{}`)).WaitTimeout(2 * time.Second)
+	if !box.has("thing/product/"+rc+"/drc/up") || box.has("thing/product/"+rc+"/osd") {
+		t.Fatalf("drc rights: %v", box.got)
+	}
+	for topic, refused := range map[string]bool{"thing/product/" + rc + "/drc/down": false, "thing/product/" + rc + "/services": true} {
+		tok := drc.Subscribe(topic, 0, nil)
+		tok.WaitTimeout(2 * time.Second)
+		if r := tok.(*mqtt.SubscribeToken).Result()[topic]; (r == 0x80) != refused {
+			t.Fatalf("drc subscribe %s: %#x", topic, r)
+		}
+	}
+	if err := d.RevokeDRC(ctx, rc); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if drc.IsConnectionOpen() {
+		t.Fatal("RevokeDRC must end the connection")
+	}
+	if err := d.RevokeDRC(ctx, rc); err != nil {
+		t.Fatalf("revoke twice: %v", err)
+	}
+
 	if err := d.Disable(ctx, rc); err != nil {
 		t.Fatal(err)
 	}

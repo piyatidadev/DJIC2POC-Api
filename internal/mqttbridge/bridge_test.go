@@ -22,6 +22,8 @@ func TestParseTopic(t *testing.T) {
 		{"thing/product/AB-CD1234/osd", "", "", false}, // bad char
 		{"sys/product/1581F6Q8D23CT00A/status", "", "", false},
 		{"thing/product/1581F6Q8D23CT00A/osd/x", "", "", false},
+		{"thing/product/5YSZL260021E9E/drc/up", "5YSZL260021E9E", KindDRCUp, true},
+		{"thing/product/5YSZL260021E9E/drc/down", "", "", false},
 	}
 	for _, c := range cases {
 		sn, k, ok := ParseTopic(c.topic)

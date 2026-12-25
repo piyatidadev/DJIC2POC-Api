@@ -14,15 +14,17 @@ const (
 	phaseCircle
 	phaseRTH
 	phaseLanding
+	phaseHover // under cloud control
+	phaseFlyTo
 )
 
 func (p phase) String() string {
-	return [...]string{"ground", "takeoff", "outbound", "circle", "rth", "landing"}[p]
+	return [...]string{"ground", "takeoff", "outbound", "circle", "rth", "landing", "hover", "fly-to"}[p]
 }
 
 // DJI mode_code for each phase.
 func (p phase) modeCode() int {
-	return [...]int{0, 4, 3, 5, 9, 10}[p]
+	return [...]int{0, 4, 3, 5, 9, 10, 17, 17}[p]
 }
 
 // flight moves one aircraft in a local east/north frame around its home.
@@ -44,6 +46,9 @@ type flight struct {
 	battery        float64
 	totalDistance  float64
 	firstGroundCut bool
+
+	cloud bool // the console has flight control: no loop flight
+	task  *task
 }
 
 func newFlight(o options, home [2]float64, idx int) *flight {
@@ -73,7 +78,7 @@ func (f *flight) step(dt float64) {
 		if !f.firstGroundCut {
 			wait = 5 // first takeoff soon after start
 		}
-		if f.inPhase >= wait {
+		if f.inPhase >= wait && !f.cloud {
 			f.firstGroundCut = true
 			f.setPhase(phaseTakeoff)
 		}
@@ -99,6 +104,10 @@ func (f *flight) step(dt float64) {
 		if f.moveTo(0, 0, speed*dt) {
 			f.setPhase(phaseLanding)
 		}
+	case phaseHover:
+		f.vs = 0
+	case phaseFlyTo:
+		f.stepFlyTo(dt)
 	case phaseLanding:
 		f.vs = -2
 		f.elev = math.Max(0, f.elev-2*dt)

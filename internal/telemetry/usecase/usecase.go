@@ -519,3 +519,25 @@ func (s *Service) Snapshot(ctx context.Context) ([]domain.Live, error) {
 	}
 	return out, nil
 }
+
+// Current returns a device's live status and its takeoff point as [lat, lng]
+// (where it stands, when on the ground), nil when unknown. The control module
+// checks targets against it.
+func (s *Service) Current(sn string) (domain.Live, *[2]float64) {
+	s.mu.Lock()
+	st, ok := s.devices[sn]
+	s.mu.Unlock()
+	if !ok {
+		return domain.Live{}, nil
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	l := st.live
+	switch f := st.flight; {
+	case !l.Airborne && l.HasPosition():
+		return l, &[2]float64{*l.Lat, *l.Lng}
+	case l.Airborne && f != nil && f.TakeoffLat != nil && f.TakeoffLng != nil:
+		return l, &[2]float64{*f.TakeoffLat, *f.TakeoffLng}
+	}
+	return l, nil
+}

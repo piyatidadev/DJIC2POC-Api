@@ -70,6 +70,9 @@ type Config struct {
 
 	RTMPPublicURL string // where Pilot 2 pushes live video (SRS), e.g. rtmp://host:1935/live
 
+	// ControlTakeoff lets the console send takeoff_to_point (see README).
+	ControlTakeoff bool
+
 	// Media (MinIO). MinIOURL empty turns uploads off: the photos page
 	// still lists what is stored, without images.
 	MinIOURL       string // how c2-server reaches MinIO, e.g. http://minio:9000
@@ -109,6 +112,8 @@ func Load() (Config, error) {
 		MQTTURL:      env("MQTT_URL", ""),
 		MQTTUsername: env("MQTT_USERNAME", "admin"),
 		BindMaxFail:  envInt("BIND_MAX_FAIL", 10),
+
+		ControlTakeoff: envBool("CONTROL_TAKEOFF_ENABLED", false),
 
 		MinIOURL:       strings.TrimRight(env("MINIO_URL", ""), "/"),
 		MinIORegion:    env("MINIO_REGION", "us-east-1"),

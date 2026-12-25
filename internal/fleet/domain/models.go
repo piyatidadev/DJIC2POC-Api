@@ -13,7 +13,7 @@ type Features struct {
 	CameraControl bool `json:"camera_control"` // photo, record, zoom, gimbal
 	Thermal       bool `json:"thermal"`
 	Zoom          bool `json:"zoom"`
-	FlyTo         bool `json:"fly_to"` // click-to-fly (fly_to_point)
+	FlyTo         bool `json:"fly_to"` // click-to-fly (fly_to_point); the controller needs it too
 }
 
 // Model is one row of the capability table, keyed by DJI's
@@ -48,8 +48,11 @@ func aircraft(key, name string, f Features) Model {
 	return Model{Key: key, Kind: KindAircraft, Name: name, MaxCapability: maxCap, Features: f, Known: true}
 }
 
+// rcPlus2 is the only listed controller whose Pilot 2 takes flight commands.
+const rcPlus2 = "2-174-0"
+
 func rc(key, name string) Model {
-	return Model{Key: key, Kind: KindRC, Name: name, MaxCapability: CapView, Known: true}
+	return Model{Key: key, Kind: KindRC, Name: name, MaxCapability: CapView, Known: true, Features: Features{FlyTo: key == rcPlus2}}
 }
 
 var (
@@ -83,7 +86,7 @@ var models = map[string]Model{
 	"2-56-0":  rc("2-56-0", "DJI Smart Controller Enterprise"),
 	"2-119-0": rc("2-119-0", "DJI RC Plus"),
 	"2-144-0": rc("2-144-0", "DJI RC Pro Enterprise"),
-	"2-174-0": rc("2-174-0", "DJI RC Plus 2 Enterprise"),
+	rcPlus2:   rc(rcPlus2, "DJI RC Plus 2 Enterprise"),
 }
 
 // LookupModel returns the table row for a product enum. An unlisted model

@@ -1,5 +1,5 @@
 // Command c2-server is the DJI C2 POC backend: config → modules → HTTP.
-// Modules: auth, audit, fleet (with MQTT), telemetry, events, live, media, geo; the others come in later sprints.
+// Modules: auth, audit, fleet (with MQTT), telemetry, events, live, media, geo, control.
 package main
 
 import (
@@ -26,6 +26,8 @@ import (
 	authrepo "gitlab.com/djic2poc/djic2poc-api/internal/auth/repository"
 	"gitlab.com/djic2poc/djic2poc-api/internal/auth/token"
 	"gitlab.com/djic2poc/djic2poc-api/internal/auth/usecase"
+	"gitlab.com/djic2poc/djic2poc-api/internal/control"
+	controlhandler "gitlab.com/djic2poc/djic2poc-api/internal/control/handler"
 	"gitlab.com/djic2poc/djic2poc-api/internal/events"
 	eventshandler "gitlab.com/djic2poc/djic2poc-api/internal/events/handler"
 	fleethandler "gitlab.com/djic2poc/djic2poc-api/internal/fleet/handler"
@@ -42,6 +44,7 @@ import (
 	"gitlab.com/djic2poc/djic2poc-api/internal/platform/logger"
 	"gitlab.com/djic2poc/djic2poc-api/internal/platform/mqttx"
 	"gitlab.com/djic2poc/djic2poc-api/internal/platform/redisx"
+	teledomain "gitlab.com/djic2poc/djic2poc-api/internal/telemetry/domain"
 )
 
 var version = "dev" // set with -ldflags "-X main.version=<commit>"
@@ -109,7 +112,7 @@ func run(cfg config.Config, log zerolog.Logger) error {
 	if created {
 		log.Warn().Str("username", cfg.BootstrapAdminUser).Msg("created first admin user; change its password after login")
 	}
-	fleetSvc, mq, err := startFleet(ctx, cfg, log, pool, rdb, auditRec)
+	fleetSvc, mq, drc, err := startFleet(ctx, cfg, log, pool, rdb, auditRec)
 	if err != nil {
 		return err
 	}
@@ -128,13 +131,36 @@ func run(cfg config.Config, log zerolog.Logger) error {
 		liveDeps.MQTT = mq
 	}
 	liveSvc := live.New(liveDeps)
-	tele, err := startTelemetry(ctx, log, pool, rdb, mq, fleetSvc, cfg.WorkspaceID, eventSvc, map[mqttbridge.Kind]mqttbridge.Sink{
-		mqttbridge.KindEvents:        eventSvc.OnEvent,
-		mqttbridge.KindState:         liveSvc.OnState,
-		mqttbridge.KindServicesReply: liveSvc.OnReply,
-	})
-	if err != nil {
+	tele := startTelemetry(ctx, log, pool, rdb, fleetSvc, cfg.WorkspaceID, eventSvc)
+	controlRows := control.NewStore(pool, cfg.WorkspaceID)
+	controlDeps := control.Deps{
+		Rows: controlRows, Devices: fleetDevices{fleetSvc}, DRC: drc, BrokerURL: cfg.MQTTPublicURL,
+		Telemetry: tele.svc, Zones: zones, Cameras: liveSvc, Audit: auditRec,
+		Publish: func(s control.Session) {
+			tele.hub.Publish(teledomain.Event{Type: "control", SN: s.AircraftSN, Control: s})
+		},
+		TakeoffEnabled: cfg.ControlTakeoff, Log: log,
+	}
+	if mq != nil {
+		controlDeps.MQTT = mq
+	}
+	controlSvc := control.New(controlDeps)
+	if err := controlRows.ExpireSent(ctx); err != nil {
 		return err
+	}
+	if err := controlSvc.Resume(ctx); err != nil {
+		return err
+	}
+	go controlSvc.Run(ctx)
+	if mq != nil {
+		if err := tele.listen(ctx, mq, map[mqttbridge.Kind][]mqttbridge.Sink{
+			mqttbridge.KindEvents:        {eventSvc.OnEvent, controlSvc.OnEvent},
+			mqttbridge.KindState:         {liveSvc.OnState, controlSvc.OnState},
+			mqttbridge.KindServicesReply: {liveSvc.OnReply, controlSvc.OnReply},
+			mqttbridge.KindDRCUp:         {controlSvc.OnDRC},
+		}); err != nil {
+			return err
+		}
 	}
 	mediaSvc, err := startMedia(ctx, cfg, log, pool, fleetSvc)
 	if err != nil {
@@ -181,7 +207,8 @@ func run(cfg config.Config, log zerolog.Logger) error {
 		PlatformName: cfg.PlatformName, WorkspaceName: cfg.WorkspaceName,
 	})
 	fleetHTTP.RegisterPilot(app.Group("/pilot-api/v1"))
-	tele.Register(api, issuer, authSvc.CheckSession)
+	tele.Register(api, issuer, authSvc.CheckSession, func() any { return controlSvc.Sessions() })
+	controlhandler.New(controlSvc, issuer).Register(api)
 	// Pilot 2 media paths (/storage/api/v1, /media/api/v1) follow the DJI documentation too.
 	registerMedia(app, api, mediaSvc, issuer, fleetSvc)
 
@@ -206,8 +233,11 @@ func run(cfg config.Config, log zerolog.Logger) error {
 // dynamic security roles exist, and starts the update_topo listener.
 func startFleet(ctx context.Context, cfg config.Config, log zerolog.Logger, pool *pgxpool.Pool,
 	rdb *redis.Client, rec audit.Recorder,
-) (*fleetusecase.Service, *mqttx.Client, error) {
-	var users fleetusecase.MQTTUsers = fleetrepo.NoBroker{}
+) (*fleetusecase.Service, *mqttx.Client, control.DRCUsers, error) {
+	var users interface {
+		fleetusecase.MQTTUsers
+		control.DRCUsers
+	} = fleetrepo.NoBroker{}
 	var mq *mqttx.Client
 	if cfg.MQTTURL == "" {
 		log.Warn().Msg("MQTT_URL not set: remote controllers cannot be bound")
@@ -220,7 +250,7 @@ func startFleet(ctx context.Context, cfg config.Config, log zerolog.Logger, pool
 			ClientID: "c2-server-" + uuid.NewString()[:8],
 		}, log)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		ds, err := fleetrepo.NewDynSec(cctx, mq)
 		granted, connects := false, mq.Connects()
@@ -235,7 +265,7 @@ func startFleet(ctx context.Context, cfg config.Config, log zerolog.Logger, pool
 		}
 		if err != nil {
 			mq.Close()
-			return nil, nil, fmt.Errorf("mqtt dynamic security setup: %w", err)
+			return nil, nil, nil, fmt.Errorf("mqtt dynamic security setup: %w", err)
 		}
 		users = ds
 	}
@@ -254,10 +284,10 @@ func startFleet(ctx context.Context, cfg config.Config, log zerolog.Logger, pool
 	if mq != nil {
 		if err := fleethandler.NewTopoListener(svc, mq, log).Start(ctx); err != nil {
 			mq.Close()
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
-	return svc, mq, nil
+	return svc, mq, users, nil
 }
 
 // fleetCleanupLoop deletes pairing codes and Pilot sessions older than 90

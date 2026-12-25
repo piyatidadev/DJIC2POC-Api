@@ -93,6 +93,25 @@ func TestStore(t *testing.T) {
 		t.Errorf("breach without zones: %q %v %v", noFly, outside, err)
 	}
 
+	for name, tt := range map[string]struct {
+		from, to [2]float64
+		noFly    string
+		outside  bool
+	}{
+		"inside":           {[2]float64{14.02, 100.605}, [2]float64{14.025, 100.61}, "", false},
+		"standing still":   {[2]float64{14.02, 100.605}, [2]float64{14.02, 100.605}, "", false},
+		"into no-fly":      {[2]float64{14.02, 100.605}, [2]float64{14.01, 100.625}, "ถนน", false},
+		"leaves the field": {[2]float64{14.02, 100.605}, [2]float64{14.05, 100.61}, "", true},
+	} {
+		if noFly, outside, err := store.PathBreach(ctx, tt.from[0], tt.from[1], tt.to[0], tt.to[1]); err != nil || noFly != tt.noFly || outside != tt.outside {
+			t.Errorf("path %s: %q %v %v", name, noFly, outside, err)
+		}
+	}
+	// Unlike Breach: without an allowed zone nothing may be flown to.
+	if _, outside, err := geo.NewStore(pool, uuid.NewString()).PathBreach(ctx, 14, 100.6, 14.01, 100.6); err != nil || !outside {
+		t.Errorf("path without zones: %v %v", outside, err)
+	}
+
 	off := false
 	want := noFly
 	want.Active = false

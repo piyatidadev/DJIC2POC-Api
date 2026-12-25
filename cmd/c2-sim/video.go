@@ -70,52 +70,55 @@ func (v *video) stop() {
 // cannot do.
 func (g *gateway) onService(ctx context.Context, payload []byte) {
 	var m struct {
-		TID    string `json:"tid"`
-		BID    string `json:"bid"`
-		Method string `json:"method"`
-		Data   struct {
-			URL     string `json:"url"`
-			VideoID string `json:"video_id"`
-			Type    string `json:"video_type"`
-		} `json:"data"`
+		TID    string          `json:"tid"`
+		BID    string          `json:"bid"`
+		Method string          `json:"method"`
+		Raw    json.RawMessage `json:"data"`
+	}
+	var data struct {
+		URL     string `json:"url"`
+		VideoID string `json:"video_id"`
+		Type    string `json:"video_type"`
 	}
 	if json.Unmarshal(payload, &m) != nil {
 		return
 	}
+	_ = json.Unmarshal(m.Raw, &data) // data is null for some methods
 	result := 0
 	switch m.Method {
 	case "live_start_push":
-		if err := g.video.start(m.Data.URL); err != nil {
+		if err := g.video.start(data.URL); err != nil {
 			g.log.Error("live_start_push: FFmpeg did not start, see -ffmpeg", "err", err)
 			result = 1
 		}
-		m.Data.Type = "wide"
+		data.Type = "wide"
 	case "live_lens_change": // the test picture stays the same
 	case "live_stop_push":
 		g.video.stop()
 	default:
-		result = 1
+		var ok bool
+		if result, ok = g.pilot.handle(ctx, m.Method, m.BID, m.Raw); !ok {
+			result = 1
+		}
 	}
 	g.log.Info("service call", "method", m.Method, "result", result)
-	go func() { // not from the MQTT callback, which must not wait for its own client
-		if err := g.publish(ctx, "thing/product/"+g.p.RCSN+"/services_reply", map[string]any{
-			"tid": m.TID, "bid": m.BID, "timestamp": time.Now().UnixMilli(), "method": m.Method,
-			"data": map[string]any{"result": result},
-		}); err != nil {
-			g.log.Warn("services_reply", "err", err)
-		}
-		if result != 0 || m.Data.Type == "" {
-			return
-		}
-		if err := g.publish(ctx, "thing/product/"+g.p.RCSN+"/state", map[string]any{
-			"tid": uuid.NewString(), "bid": uuid.NewString(), "timestamp": time.Now().UnixMilli(), "gateway": g.p.RCSN,
-			"data": map[string]any{"live_status": []map[string]any{{
-				"video_id": m.Data.VideoID, "video_type": m.Data.Type, "video_quality": 3, "status": 1, "error_status": 0,
-			}}},
-		}); err != nil {
-			g.log.Warn("live_status", "err", err)
-		}
-	}()
+	if err := g.publish(ctx, "thing/product/"+g.p.RCSN+"/services_reply", map[string]any{
+		"tid": m.TID, "bid": m.BID, "timestamp": time.Now().UnixMilli(), "method": m.Method,
+		"data": map[string]any{"result": result},
+	}); err != nil {
+		g.log.Warn("services_reply", "err", err)
+	}
+	if result != 0 || data.Type == "" {
+		return
+	}
+	if err := g.publish(ctx, "thing/product/"+g.p.RCSN+"/state", map[string]any{
+		"tid": uuid.NewString(), "bid": uuid.NewString(), "timestamp": time.Now().UnixMilli(), "gateway": g.p.RCSN,
+		"data": map[string]any{"live_status": []map[string]any{{
+			"video_id": data.VideoID, "video_type": data.Type, "video_quality": 3, "status": 1, "error_status": 0,
+		}}},
+	}); err != nil {
+		g.log.Warn("live_status", "err", err)
+	}
 }
 
 // sendLiveCapacity reports the aircraft's cameras, as Pilot 2 does when they

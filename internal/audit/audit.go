@@ -46,6 +46,15 @@ const (
 	ActionLiveLens  = "live.lens"
 )
 
+// Actions written by the control module.
+const (
+	ActionControlRequest = "control.request"
+	ActionControlEnd     = "control.end"
+	ActionControlFly     = "control.fly"
+	ActionControlCommand = "control.command" // stop, return home, camera
+	ActionControlBlocked = "control.blocked" // a target that failed the checks; nothing was sent
+)
+
 // Actions written by the geo module.
 const (
 	ActionZoneCreate = "zone.create"

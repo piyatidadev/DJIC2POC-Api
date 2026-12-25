@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -390,6 +392,38 @@ func (d *DynSec) RevokeAircraft(ctx context.Context, rcSN, aircraftSN string) er
 	return d.send(ctx, cmds...)
 }
 
+// drcName is the user and the role of a controller's second connection, the
+// DRC link Pilot 2 opens while the console has flight control.
+func drcName(rcSN string) string { return "drc-" + rcSN }
+
+// GrantDRC makes a fresh login that reaches only the controller's drc topics.
+// It replaces an older one, which drops a DRC link still using it.
+func (d *DynSec) GrantDRC(ctx context.Context, rcSN string) (username, password string, err error) {
+	name, down := drcName(rcSN), "thing/product/"+rcSN+"/drc/down"
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return "", "", err
+	}
+	password = hex.EncodeToString(b)
+	return name, password, d.send(ctx,
+		command("deleteClient", "username", name).ok(notFound),
+		command("createRole", "rolename", name, "acls", []acl{
+			{"publishClientSend", "thing/product/" + rcSN + "/drc/up", true},
+			{"subscribePattern", down, true}, {"publishClientReceive", down, true},
+		}).ok(exists),
+		command("createClient", "username", name, "password", password, "textname", "Pilot 2 DRC "+rcSN,
+			"roles", []map[string]any{{"rolename": name}}),
+	)
+}
+
+func (d *DynSec) RevokeDRC(ctx context.Context, rcSN string) error {
+	name := drcName(rcSN)
+	return d.send(ctx,
+		command("deleteClient", "username", name).ok(notFound),
+		command("deleteRole", "rolename", name).ok(notFound),
+	)
+}
+
 // NoBroker stands in for DynSec when MQTT_URL is not set (e.g. go run
 // without Mosquitto): every change fails, so binding reports
 // mqtt_unavailable instead of handing out a login that cannot work.
@@ -403,3 +437,7 @@ func (NoBroker) Enable(context.Context, string) error                 { return e
 func (NoBroker) Delete(context.Context, string) error                 { return errNoBroker }
 func (NoBroker) AllowAircraft(context.Context, string, string) error  { return errNoBroker }
 func (NoBroker) RevokeAircraft(context.Context, string, string) error { return errNoBroker }
+func (NoBroker) RevokeDRC(context.Context, string) error              { return errNoBroker }
+func (NoBroker) GrantDRC(context.Context, string) (string, string, error) {
+	return "", "", errNoBroker
+}

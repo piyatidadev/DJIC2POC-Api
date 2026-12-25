@@ -6,18 +6,19 @@ deployment files for the whole system. The web console lives in
 
 Design reference: `DJI_C2_POC_design.html` (14 Dec 2026).
 
-## Status (Sprint 1, part 1)
+## Status
 
 | Done | Next |
 |---|---|
-| platform (config, log, PostgreSQL, Redis, migrations) | Pilot H5 page (client) |
-| auth: login, refresh rotation, logout, `/me`, user admin, lockout | mqttbridge, c2-sim |
-| append-only `audit_log`: writes and `GET /audit` (admin) | telemetry on the map |
-| fleet: pairing codes, bind, update_topo, approve/reject/suspend, MQTT users | live: DVR recordings |
+| platform (config, log, PostgreSQL, Redis, migrations) | control: field test with a real aircraft, then takeoff from the console |
+| auth: login, refresh rotation, logout, `/me`, user admin, lockout | control of the camera alone (capability `payload`) |
+| append-only `audit_log`: writes and `GET /audit` (admin) | live: DVR recordings |
+| fleet: pairing codes, bind, update_topo, approve/reject/suspend, MQTT users | |
 | live: open and close video (RTMP into SRS), lens switching, stream keys and play tokens; WebRTC, HTTP-FLV, HLS out | |
 | geo: flight zones (allowed, no-fly), `/zones` (every role reads, admin edits); flying in a no-fly zone or outside the allowed ones raises an alert | |
 | events: HMS alarms, other device events, zone breaches, takeoff/landing, battery, wind and video link, `GET /alerts`, acknowledge | |
 | telemetry: live status, flights, `GET /flights` and `/flights/{id}/track` | |
+| control: click-to-fly with the pilot's consent, stop, return home, photo; tested with `c2-sim` only | |
 | media: Pilot 2 uploads to MinIO (STS), thumbnails, photos page API | |
 | compose (traefik, postgres+postgis, redis, mosquitto, c2-server, web), CI | |
 
@@ -41,6 +42,8 @@ internal/events/       device events (HMS, return home, stick control lost) and
 internal/live/         live video: commands to the controller, SRS hooks,
                       play tokens; handler (web + SRS)
 internal/geo/          flight zones, GeoJSON to PostGIS; handler (web; admin edits)
+internal/control/      click-to-fly: control sessions, checks before a flight, commands,
+                      heartbeat; handler (web, operators)
 internal/audit/       append-only audit writer, search; handler (web, admin)
 migrations/           SQL, embedded in the binary, applied on start
 api/openapi.yaml      web API contract (/api/v1)
@@ -235,6 +238,46 @@ go run ./cmd/c2-sim -api http://localhost -mqtt tcp://localhost:1883 -admin admi
   -ffmpeg "docker exec -i dji-c2-srs-1 ./objs/ffmpeg/bin/ffmpeg"
 ```
 
+## Click-to-fly
+
+Doc: Click-to-fly. `internal/control`; needs an RC Plus 2, an aircraft with
+capability `fly` and an operator.
+
+1. `POST /api/v1/control/sessions` sends `cloud_control_auth_request`. The pilot
+   has 60 s to accept on the controller. c2-server then makes a broker login
+   limited to the controller's `drc/up` and `drc/down`, sends `drc_mode_enter`
+   and the session is `authorized`. The WebSocket tells every console.
+2. `POST …/{id}/check` runs the checks without sending anything; `flyto` and
+   `takeoff` run them again: position at most 5 s old, the straight path inside
+   the allowed zones and clear of no-fly zones, at most 1.5 km from the takeoff
+   point, 20 to 120 m above it, at most 12 m/s, and more than 25 % battery left
+   back at the takeoff point (an estimate). **Without an active allowed zone
+   nothing may be flown to.**
+3. Every command is written to `command_log` before it is sent; if that fails
+   it is not sent, except stop, return home and giving control back. No answer
+   in 10 s is `timeout`: the aircraft may still have done it, and nothing is
+   sent again by itself.
+4. A session ends when the operator or an admin releases it, the pilot takes
+   control back (nothing more is sent to the aircraft's flight then), the link
+   is gone for 5 minutes, or the user or a device loses the right. It survives
+   a restart of c2-server, which goes on sending the 1 s heartbeat.
+
+There is one session per aircraft, held by a unique index in PostgreSQL
+(the doc has a Redis lock). This assumes a single c2-server.
+
+DJI takes target heights as WGS84 ellipsoid height, at least 2 m. c2-server
+computes it as takeoff point + chosen height, so it does not know about hills
+or buildings at the target. Around Bangkok the ground lies below the ellipsoid:
+with a takeoff point at −22 m the lowest target is 24 m.
+
+`CONTROL_TAKEOFF_ENABLED` is off: DJI's RC Plus 2 page does not say what
+`takeoff_to_point` measures `target_height` from. c2-server sends the ellipsoid
+height, as DJI documents it for docks. Check that on a real aircraft before
+turning it on; until then the pilot takes off.
+
+`c2-sim` plays the pilot: `-pilot accept|deny|ignore`, and `-revoke-after 30s`
+takes control back. Draw an allowed zone around its home point first.
+
 ## Configuration
 
 | Variable | Default | |
@@ -266,6 +309,7 @@ go run ./cmd/c2-sim -api http://localhost -mqtt tcp://localhost:1883 -admin admi
 | `MEDIA_BUCKET` / `THUMB_BUCKET` | `c2-media` / `c2-thumbs` | |
 | `MEDIA_KEEP_DAYS` | `365` | |
 | `MEDIA_STS_TTL` / `MEDIA_URL_TTL` | `1h` / `30m` | Pilot upload keys (15m–12h) / presigned links |
+| `CONTROL_TAKEOFF_ENABLED` | `false` | takeoff from the console, see Click-to-fly |
 | `SRS_RTMP_PUBLIC` | `rtmp://C2_PUBLIC_HOST:1935/live` | where Pilot 2 pushes live video |
 | `SRS_CANDIDATE` | `C2_PUBLIC_HOST` | compose only: address browsers send WebRTC to; use an IP for Firefox |
 | `MEDIA_LOCAL_TZ` | `Asia/Bangkok` | zone of Pilot times without one |

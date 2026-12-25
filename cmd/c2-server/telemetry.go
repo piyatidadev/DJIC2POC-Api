@@ -33,11 +33,10 @@ type telemetryModule struct {
 }
 
 // startTelemetry wires the module. Without a broker (MQTT_URL empty) the
-// WebSocket still works but nothing arrives on it. sinks are the other
-// modules that listen on the same bridge.
+// WebSocket still works but nothing arrives on it.
 func startTelemetry(ctx context.Context, log zerolog.Logger, pool *pgxpool.Pool, rdb *redis.Client,
-	mq *mqttx.Client, fleet *fleetusecase.Service, workspaceID string, alerts teleusecase.Alerts, sinks map[mqttbridge.Kind]mqttbridge.Sink,
-) (*telemetryModule, error) {
+	fleet *fleetusecase.Service, workspaceID string, alerts teleusecase.Alerts,
+) *telemetryModule {
 	h := hub.New(256)
 	svc := teleusecase.New(teleusecase.Deps{
 		Devices: fleetDevices{fleet},
@@ -47,25 +46,29 @@ func startTelemetry(ctx context.Context, log zerolog.Logger, pool *pgxpool.Pool,
 		Alerts:  alerts,
 		Log:     log,
 	})
-	if mq != nil {
-		br := mqttbridge.New(mq, log, mqttbridge.Options{})
-		br.Handle(mqttbridge.KindOSD, svc.OnOSD)
-		for k, s := range sinks {
-			br.Handle(k, s)
-		}
-		if err := br.Start(ctx); err != nil {
-			return nil, err
-		}
-	}
 	go svc.RunSweeper(ctx, 5*time.Second)
 	return &telemetryModule{
 		svc: svc, history: telerepo.NewHistory(pool, workspaceID), hub: h,
 		tickets: telerepo.NewTickets(rdb, 30*time.Second), log: log,
-	}, nil
+	}
 }
 
-func (m *telemetryModule) Register(api fiber.Router, iss *token.Issuer, check token.RevocationCheck) {
-	telehandler.New(m.svc, m.history, m.hub, m.tickets, iss, check, m.log).Register(api)
+// listen starts the bridge that feeds telemetry and the other modules' sinks.
+func (m *telemetryModule) listen(ctx context.Context, mq *mqttx.Client, sinks map[mqttbridge.Kind][]mqttbridge.Sink) error {
+	br := mqttbridge.New(mq, m.log, mqttbridge.Options{})
+	br.Handle(mqttbridge.KindOSD, m.svc.OnOSD)
+	for k, list := range sinks {
+		for _, s := range list {
+			br.Handle(k, s)
+		}
+	}
+	return br.Start(ctx)
+}
+
+func (m *telemetryModule) Register(api fiber.Router, iss *token.Issuer, check token.RevocationCheck, controls func() any) {
+	h := telehandler.New(m.svc, m.history, m.hub, m.tickets, iss, check, m.log)
+	h.Controls = controls
+	h.Register(api)
 }
 
 // fleetDevices answers telemetry's "is this SN approved?" from the fleet

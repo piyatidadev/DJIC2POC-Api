@@ -235,7 +235,9 @@ func DistanceM(lat1, lng1, lat2, lng2 float64) float64 {
 
 // Event is what the hub fans out to WebSocket clients.
 type Event struct {
-	Type string `json:"type"` // "live" or "offline"
+	Type string `json:"type"` // "live", "offline" or "control"
 	SN   string `json:"sn"`
 	Live *Live  `json:"data,omitempty"`
+	// Control is the control module's session, passed on as it is.
+	Control any `json:"control,omitempty"`
 }

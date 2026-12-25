@@ -62,6 +62,20 @@ func (s *Store) Breach(ctx context.Context, lat, lng float64) (noFly string, out
 	return noFly, outside, err
 }
 
+// PathBreach checks a straight flight for the control module: the no-fly zone
+// it touches ("" = none), and whether any part leaves the allowed zones. Unlike
+// Breach, no allowed zone means nowhere is allowed.
+func (s *Store) PathBreach(ctx context.Context, fromLat, fromLng, toLat, toLng float64) (noFly string, outside bool, err error) {
+	err = s.pool.QueryRow(ctx, `
+		WITH ends AS (SELECT ST_SetSRID(ST_MakePoint($3, $2), 4326) AS a, ST_SetSRID(ST_MakePoint($5, $4), 4326) AS b),
+		path AS (SELECT CASE WHEN ST_Equals(a, b) THEN a ELSE ST_MakeLine(a, b) END AS g FROM ends),
+		z AS (SELECT id, name, kind, geom FROM zone WHERE workspace_id = $1 AND active)
+		SELECT coalesce((SELECT name FROM z, path WHERE kind = 'nofly' AND ST_Intersects(geom, g) ORDER BY name, id LIMIT 1), ''),
+			NOT coalesce((SELECT ST_Covers(ST_Union(geom), (SELECT g FROM path)) FROM z WHERE kind = 'allow'), false)`,
+		s.workspaceID, fromLat, fromLng, toLat, toLng).Scan(&noFly, &outside)
+	return noFly, outside, err
+}
+
 func (s *Store) one(ctx context.Context, sql string, args ...any) (Zone, error) {
 	rows, err := s.pool.Query(ctx, sql, args...)
 	if err != nil {

@@ -504,6 +504,20 @@ func hash(key string) []byte {
 	return h[:]
 }
 
+// MainCamera returns the payload index of the aircraft's main camera, e.g.
+// "99-0-0", or "" while the controller has not reported one.
+func (s *Service) MainCamera(ctx context.Context, gatewaySN, aircraftSN string) (string, error) {
+	raw, err := s.Capacities.Get(ctx, gatewaySN)
+	if err != nil {
+		return "", err
+	}
+	parts := strings.Split(mainVideo(raw, aircraftSN), "/")
+	if len(parts) != 3 {
+		return "", nil
+	}
+	return parts[1], nil
+}
+
 // capacity is the part of live_capacity that c2-server reads.
 type capacity struct {
 	Devices []struct {

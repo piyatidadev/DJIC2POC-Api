@@ -11,6 +11,8 @@
 //     an HMS alarm at takeoff and return_home_info on the way back
 //  5. answers live_start_push / live_stop_push by sending a test picture with
 //     FFmpeg to the RTMP address it was given (-ffmpeg)
+//  6. plays the pilot for click-to-fly: accepts the request (-pilot,
+//     -revoke-after), opens the DRC link and flies to the points it is given
 //
 // Quick start against the dev stack (creates its own auto-approve code):
 //
@@ -58,6 +60,8 @@ func main() {
 	flag.DurationVar(&o.Ground, "ground", 40*time.Second, "time on the ground between flights (≥30 s closes the flight)")
 	flag.IntVar(&o.Loops, "loops", 0, "flights per pair, 0 = until stopped")
 	flag.StringVar(&o.FFmpeg, "ffmpeg", "ffmpeg", "FFmpeg command that sends the live test picture, e.g. \"docker exec -i dji-c2-srs-1 ./objs/ffmpeg/bin/ffmpeg\"")
+	flag.StringVar(&o.Pilot, "pilot", "accept", "answer to a control request: accept, deny or ignore")
+	flag.DurationVar(&o.RevokeAfter, "revoke-after", 0, "take control back this long after accepting, 0 = never")
 	flag.BoolVar(&o.Debug, "v", false, "log every message")
 	flag.Parse()
 
@@ -82,6 +86,8 @@ type options struct {
 	Ground                        time.Duration
 	Loops                         int
 	FFmpeg                        string
+	Pilot                         string
+	RevokeAfter                   time.Duration
 	Debug                         bool
 }
 
@@ -97,6 +103,9 @@ func run(o options, log *slog.Logger) error {
 	}
 	if o.Hz <= 0 || o.Hz > 10 {
 		return fmt.Errorf("-hz must be in (0, 10]")
+	}
+	if o.Pilot != "accept" && o.Pilot != "deny" && o.Pilot != "ignore" {
+		return fmt.Errorf("-pilot must be accept, deny or ignore")
 	}
 	o.API = strings.TrimRight(o.API, "/")
 
@@ -180,6 +189,7 @@ func runPair(ctx context.Context, o options, idx int, p *pairState, st *state, a
 	if err := g.sendLiveCapacity(ctx); err != nil {
 		log.Warn("publish live_capacity", "err", err)
 	}
+	g.pilot.state(ctx, map[string]any{"cloud_control_auth": []string{}}) // a restart loses the right
 	if api.access != "" {
 		// An auto-approve code activates both devices; this only matters
 		// when the controller was bound before with a normal code.
@@ -204,6 +214,10 @@ func runPair(ctx context.Context, o options, idx int, p *pairState, st *state, a
 			_ = g.sendTopo(sctx, false)
 			cancel()
 			return nil
+		case do := <-g.pilot.do:
+			do(f)
+			n-- // not a tick
+			continue
 		case <-tick.C:
 		}
 		f.step(1 / o.Hz)
@@ -211,6 +225,12 @@ func runPair(ctx context.Context, o options, idx int, p *pairState, st *state, a
 			log.Warn("publish osd", "err", err)
 		}
 		if n%rcEvery == 0 {
+			g.pilot.checkHeartbeat(ctx)
+			if method, data := f.progress(); method != "" {
+				if err := g.publishEvent(ctx, method, data); err != nil {
+					log.Warn("publish progress", "err", err)
+				}
+			}
 			if err := g.publishOSD(ctx, p.RCSN, f.rcOSD()); err != nil {
 				log.Warn("publish rc osd", "err", err)
 			}
