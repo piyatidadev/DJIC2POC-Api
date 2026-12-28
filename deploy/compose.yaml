@@ -214,6 +214,9 @@ services:
       # Where Pilot 2 pushes live video; empty = rtmp://C2_PUBLIC_HOST:1935/live.
       SRS_RTMP_PUBLIC: ${SRS_RTMP_PUBLIC:-}
       CONTROL_TAKEOFF_ENABLED: ${CONTROL_TAKEOFF_ENABLED:-false}
+      MAP_FILE: /map/basemap.pmtiles
+    volumes:
+      - ./map:/map:ro   # offline map, see map/README.md
     secrets: [postgres_password, jwt_key, bootstrap_admin_password, mqtt_admin_password, minio_c2_password]
     networks: [edge, internal]
     depends_on:

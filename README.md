@@ -15,7 +15,7 @@ Design reference: `DJI_C2_POC_design.html` (14 Dec 2026).
 | append-only `audit_log`: writes and `GET /audit` (admin) | live: DVR recordings |
 | fleet: pairing codes, bind, update_topo, approve/reject/suspend, MQTT users | |
 | live: open and close video (RTMP into SRS), lens switching, stream keys and play tokens; WebRTC, HTTP-FLV, HLS out | |
-| geo: flight zones (allowed, no-fly), `/zones` (every role reads, admin edits); flying in a no-fly zone or outside the allowed ones raises an alert | |
+| geo: flight zones (allowed, no-fly), `/zones` (every role reads, admin edits); flying in a no-fly zone or outside the allowed ones raises an alert; serves the offline map | |
 | events: HMS alarms, other device events, zone breaches, takeoff/landing, battery, wind and video link, `GET /alerts`, acknowledge | |
 | telemetry: live status, flights, `GET /flights` and `/flights/{id}/track` | |
 | control: click-to-fly with the pilot's consent, stop, return home, photo; tested with `c2-sim` only | |
@@ -42,13 +42,14 @@ internal/events/       device events (HMS, return home, stick control lost) and
                       zone breaches to hms_event; handler (web: list, acknowledge)
 internal/live/         live video: commands to the controller, SRS hooks,
                       play tokens; handler (web + SRS)
-internal/geo/          flight zones, GeoJSON to PostGIS; handler (web; admin edits)
+internal/geo/          flight zones, GeoJSON to PostGIS; handler (web; admin edits),
+                      offline map file
 internal/control/      click-to-fly: control sessions, checks before a flight, commands,
                       heartbeat; handler (web, operators)
 internal/audit/       append-only audit writer, search; handler (web, admin)
 migrations/           SQL, embedded in the binary, applied on start
 api/openapi.yaml      web API contract (/api/v1)
-deploy/               compose.yaml, compose.dev.yaml, traefik, secrets
+deploy/               compose.yaml, compose.dev.yaml, traefik, secrets, map
 ```
 
 Each module follows handler → usecase → repository. Other modules protect
@@ -279,6 +280,13 @@ turning it on; until then the pilot takes off.
 `c2-sim` plays the pilot: `-pilot accept|deny|ignore`, and `-revoke-after 30s`
 takes control back. Draw an allowed zone around its home point first.
 
+## Offline map
+
+`GET /api/v1/map/basemap.pmtiles` serves `MAP_FILE`, one PMTiles file with the
+map of Thailand, in byte ranges and without login. Compose mounts `deploy/map/`
+for it; [deploy/map/README.md](deploy/map/README.md) tells how to make the file.
+Without the file the console uses OpenStreetMap, which needs internet.
+
 ## Configuration
 
 | Variable | Default | |
@@ -311,6 +319,7 @@ takes control back. Draw an allowed zone around its home point first.
 | `MEDIA_KEEP_DAYS` | `365` | |
 | `MEDIA_STS_TTL` / `MEDIA_URL_TTL` | `1h` / `30m` | Pilot upload keys (15m–12h) / presigned links |
 | `CONTROL_TAKEOFF_ENABLED` | `false` | takeoff from the console, see Click-to-fly |
+| `MAP_FILE` | — | offline map (PMTiles), see Offline map; compose sets `/map/basemap.pmtiles` |
 | `SRS_RTMP_PUBLIC` | `rtmp://C2_PUBLIC_HOST:1935/live` | where Pilot 2 pushes live video |
 | `SRS_CANDIDATE` | `C2_PUBLIC_HOST` | compose only: address browsers send WebRTC to; use an IP for Firefox |
 | `MEDIA_LOCAL_TZ` | `Asia/Bangkok` | zone of Pilot times without one |

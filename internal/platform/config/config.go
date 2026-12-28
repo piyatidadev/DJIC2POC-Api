@@ -70,6 +70,8 @@ type Config struct {
 
 	RTMPPublicURL string // where Pilot 2 pushes live video (SRS), e.g. rtmp://host:1935/live
 
+	MapFile string // offline map (PMTiles) for the web console; may be missing
+
 	// ControlTakeoff lets the console send takeoff_to_point (see README).
 	ControlTakeoff bool
 
@@ -112,6 +114,8 @@ func Load() (Config, error) {
 		MQTTURL:      env("MQTT_URL", ""),
 		MQTTUsername: env("MQTT_USERNAME", "admin"),
 		BindMaxFail:  envInt("BIND_MAX_FAIL", 10),
+
+		MapFile: env("MAP_FILE", ""),
 
 		ControlTakeoff: envBool("CONTROL_TAKEOFF_ENABLED", false),
 

@@ -1061,6 +1061,16 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
 
+  /map/basemap.pmtiles:
+    get:
+      summary: Offline map, one PMTiles file; ask for byte ranges
+      security: []
+      parameters:
+        - { name: Range, in: header, schema: { type: string }, example: bytes=0-16383 }
+      responses:
+        "200": { description: The whole file, content: { application/octet-stream: {} } }
+        "206": { description: The range asked for, content: { application/octet-stream: {} } }
+        "404": { $ref: "#/components/responses/Error" }
   /zones:
     get:
       summary: Flight zones, active or not (every role)

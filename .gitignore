@@ -9,6 +9,9 @@ deploy/secrets/*
 !deploy/secrets/README.md
 deploy/traefik/certs/*
 !deploy/traefik/certs/README.md
+# offline map, about 0.9 GB
+deploy/map/*
+!deploy/map/README.md
 # c2-sim state: device tokens and MQTT passwords
 /c2-sim.json
 

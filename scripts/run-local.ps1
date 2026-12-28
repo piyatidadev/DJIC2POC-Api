@@ -52,6 +52,7 @@ Set-DefaultEnv 'MINIO_URL' 'http://localhost:9000'   # through Traefik
 Set-DefaultEnv 'MINIO_PUBLIC_URL' 'http://localhost:9000'
 Set-DefaultEnv 'MINIO_ACCESS_KEY' 'c2-server'
 Set-DefaultEnv 'MINIO_SECRET_KEY_FILE' 'deploy/dev-secrets/minio_c2_password'
+Set-DefaultEnv 'MAP_FILE' 'deploy/map/basemap.pmtiles'
 
 Write-Host "c2-server on http://localhost:8080 (Ctrl+C to stop)"
 go run ./cmd/c2-server

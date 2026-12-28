@@ -46,9 +46,10 @@ fi
 : "${MINIO_PUBLIC_URL:=http://localhost:9000}"
 : "${MINIO_ACCESS_KEY:=c2-server}"
 : "${MINIO_SECRET_KEY_FILE:=deploy/dev-secrets/minio_c2_password}"
+: "${MAP_FILE:=deploy/map/basemap.pmtiles}"
 export PG_DSN PG_PASSWORD REDIS_URL JWT_KEY_FILE BOOTSTRAP_ADMIN_PASSWORD_FILE \
 	MQTT_URL MQTT_USERNAME MQTT_PASSWORD_FILE \
-	MINIO_URL MINIO_PUBLIC_URL MINIO_ACCESS_KEY MINIO_SECRET_KEY_FILE
+	MINIO_URL MINIO_PUBLIC_URL MINIO_ACCESS_KEY MINIO_SECRET_KEY_FILE MAP_FILE
 
 echo "c2-server on http://localhost:8080 (Ctrl+C to stop)"
 exec go run ./cmd/c2-server

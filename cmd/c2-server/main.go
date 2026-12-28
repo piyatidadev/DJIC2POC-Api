@@ -197,6 +197,10 @@ func run(cfg config.Config, log zerolog.Logger) error {
 	registerSettings(api, issuer, cfg)
 	eventshandler.New(alerts, auditRec, issuer, log).Register(api)
 	geohandler.New(zones, auditRec, issuer, log).Register(api)
+	if _, err := os.Stat(cfg.MapFile); err != nil {
+		log.Warn().Str("file", cfg.MapFile).Msg("no offline map (MAP_FILE): browsers use OpenStreetMap, which needs internet")
+	}
+	api.Get("/map/basemap.pmtiles", geohandler.Basemap(cfg.MapFile))
 	liveHTTP := livehandler.New(liveSvc, auditRec, issuer, log)
 	liveHTTP.Register(api)
 	liveHTTP.RegisterHook(app)
