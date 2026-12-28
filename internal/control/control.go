@@ -62,6 +62,7 @@ const (
 
 	replyTimeout   = 10 * time.Second
 	publishTimeout = 5 * time.Second
+	dbTimeout      = 2 * time.Second // a database that hangs must not hold up a stop
 	pilotTimeout   = 60 * time.Second
 	linkLostAfter  = 5 * time.Minute
 	watchEvery     = 5 * time.Second
@@ -365,8 +366,11 @@ func (s *Service) watch(ctx context.Context) {
 	for _, x := range s.all() {
 		l, _ := s.Telemetry.Current(x.AircraftSN)
 		s.mu.Lock()
-		heard := x.heard
+		state, heard := x.State, x.heard
 		s.mu.Unlock()
+		if state == StateRequested { // its row may not be written yet; tick ends it
+			continue
+		}
 		if l.TS.After(heard) {
 			heard = l.TS
 		}
@@ -526,9 +530,6 @@ func (s *Service) end(x *session, reason string, by Actor) {
 func (s *Service) handBack(x *session, reason string, by Actor, accepted, flying bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	saved := s.Rows.End(ctx, x.ID, reason)
-	s.record(ctx, by, audit.ActionControlEnd, x.AircraftSN, map[string]any{"reason": reason, "holder": x.Holder})
-
 	send := func(method string, data any) {
 		if _, err := s.call(ctx, x, by.UserID, method, false, plain(data)); err != nil {
 			s.Log.Warn().Err(err).Str("gateway", x.RCSN).Str("method", method).Msg("control.hand_back")
@@ -538,6 +539,8 @@ func (s *Service) handBack(x *session, reason string, by Actor, accepted, flying
 	if flying && !byPilot {
 		send(methodStop, map[string]any{}) // hovers until the pilot takes over
 	}
+	saved := s.saveEnd(ctx, x.ID, reason)
+	s.record(ctx, by, audit.ActionControlEnd, x.AircraftSN, map[string]any{"reason": reason, "holder": x.Holder})
 	if accepted {
 		send(methodDRCExit, map[string]any{})
 	}
@@ -556,8 +559,14 @@ func (s *Service) handBack(x *session, reason string, by Actor, accepted, flying
 	for saved != nil {
 		s.Log.Error().Err(saved).Str("session", x.ID).Msg("control.end_not_saved")
 		time.Sleep(5 * time.Second)
-		saved = s.Rows.End(context.Background(), x.ID, reason)
+		saved = s.saveEnd(context.Background(), x.ID, reason)
 	}
+}
+
+func (s *Service) saveEnd(ctx context.Context, id, reason string) error {
+	ctx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+	return s.Rows.End(ctx, id, reason)
 }
 
 // enterDRC opens the DRC link and, the first time, turns the session authorized.
@@ -680,7 +689,9 @@ func (s *Service) post(ctx context.Context, key, topic string, strict bool, row 
 	if err != nil {
 		return waiter{}, err
 	}
-	if err := s.Rows.LogSent(ctx, row); err != nil {
+	lctx, lcancel := context.WithTimeout(ctx, dbTimeout)
+	defer lcancel()
+	if err := s.Rows.LogSent(lctx, row); err != nil {
 		if strict {
 			return waiter{}, err
 		}
@@ -718,7 +729,9 @@ func (s *Service) await(ctx context.Context, w waiter, key, method string) (Comm
 	case <-ctx.Done():
 	}
 	cmd.Status = StatusUnknown
-	if err := s.Rows.LogTimeout(context.WithoutCancel(ctx), w.tid); err != nil {
+	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbTimeout)
+	defer cancel()
+	if err := s.Rows.LogTimeout(lctx, w.tid); err != nil {
 		s.Log.Warn().Err(err).Msg("control.log_timeout")
 	}
 	return cmd, nil
@@ -755,6 +768,8 @@ func (s *Service) answered(ctx context.Context, key, tid string, m mqttbridge.Me
 	if _, err := uuid.Parse(tid); err != nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
 	// Also for an answer after the wait: the row says "timeout" until then.
 	if err := s.Rows.LogReply(ctx, tid, m.SN, *d.Result, m.Data); err != nil {
 		s.Log.Warn().Err(err).Str("tid", tid).Msg("control.log_reply")
@@ -922,6 +937,8 @@ func (s *Service) onProgress(m mqttbridge.Message, kind string) {
 }
 
 func (s *Service) record(ctx context.Context, by Actor, action, sn string, detail map[string]any) {
+	ctx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
 	if err := s.Audit.Record(ctx, audit.Entry{
 		UserID: by.UserID, Username: by.Username, IP: by.IP, Action: action, Target: sn, Detail: detail,
 	}); err != nil {

@@ -523,3 +523,58 @@ func TestResume(t *testing.T) {
 	w.s.tick(context.Background())
 	w.eventually("DRC again", func() bool { return w.did(methodDRCEnter) })
 }
+
+// hungDB never answers, like a database host that is gone without a reset.
+type hungDB struct{ *world }
+
+func (hungDB) LogSent(ctx context.Context, _ Sent) error  { <-ctx.Done(); return ctx.Err() }
+func (hungDB) End(ctx context.Context, _, _ string) error { <-ctx.Done(); return ctx.Err() }
+
+func TestStopWithHungDatabase(t *testing.T) {
+	for name, act := range map[string]func(*world, string){
+		"stop":    func(w *world, id string) { _, _ = w.s.Stop(context.Background(), id, op) },
+		"release": func(w *world, id string) { _ = w.s.Release(context.Background(), id, op) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w, id := authorized(t)
+			if _, err := w.s.FlyTo(context.Background(), id, near, op); err != nil {
+				t.Fatal(err)
+			}
+			w.s.Rows = hungDB{w}
+			go act(w, id)
+			time.Sleep(dbTimeout)
+			w.eventually("stop sent", func() bool { return w.did(methodStop) })
+		})
+	}
+}
+
+// slowCreate is a database that has not written the session's row yet.
+type slowCreate struct {
+	*world
+	creating, written chan struct{}
+}
+
+func (d slowCreate) Create(context.Context, Session) error {
+	close(d.creating)
+	<-d.written
+	return nil
+}
+
+func TestWatchBeforeRowIsWritten(t *testing.T) {
+	w := newWorld(t)
+	w.denied = true // no row: Allowed finds nothing
+	d := slowCreate{w, make(chan struct{}), make(chan struct{})}
+	w.s.Rows = d
+	done := make(chan Session)
+	go func() {
+		x, _ := w.s.Request(context.Background(), acSN, op)
+		done <- x
+	}()
+	<-d.creating
+	w.s.watch(context.Background())
+	close(d.written)
+	if x := <-done; x.State != StateRequested {
+		t.Fatalf("ended while its row was being written: %+v", x)
+	}
+}

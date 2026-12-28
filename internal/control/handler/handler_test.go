@@ -1,6 +1,9 @@
 package handler
 
 import (
+	"context"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -49,5 +52,51 @@ func TestOperatorsOnly(t *testing.T) {
 				t.Errorf("%s %s as %q: %d, want %d", r[0], r[1], role, res.StatusCode, want)
 			}
 		}
+	}
+}
+
+type keepActor struct {
+	Service
+	got []control.Actor
+}
+
+func (k *keepActor) Release(_ context.Context, _ string, by control.Actor) error {
+	k.got = append(k.got, by)
+	return nil
+}
+
+// The service writes the audit entry after the request; the next request on
+// the proxy's connection must not change the address in it.
+func TestActorOutlivesRequest(t *testing.T) {
+	iss := token.NewIssuer([]byte("0123456789abcdef0123456789abcdef"), 15*time.Minute, nil)
+	app := fiber.New(fiber.Config{
+		DisableStartupMessage: true, ProxyHeader: fiber.HeaderXForwardedFor, EnableIPValidation: true,
+		EnableTrustedProxyCheck: true, TrustedProxies: []string{"127.0.0.1"},
+	})
+	svc := &keepActor{}
+	New(svc, iss).Register(app.Group("/api/v1"))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = app.Listener(ln) }()
+	defer func() { _ = app.Shutdown() }()
+
+	tok, _, err := iss.Issue(domain.User{ID: "u1", Username: "op", Role: domain.RoleOperator})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ip := range []string{"10.1.1.1", "10.2.2.2"} {
+		req, _ := http.NewRequest(http.MethodDelete, "http://"+ln.Addr().String()+"/api/v1/control/sessions/x", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("X-Forwarded-For", ip)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+	}
+	if len(svc.got) != 2 || svc.got[0].IP != "10.1.1.1" {
+		t.Fatalf("%+v", svc.got)
 	}
 }

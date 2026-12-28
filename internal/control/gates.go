@@ -196,7 +196,9 @@ func (s *Service) fly(ctx context.Context, id, method string, t Target, by Actor
 		if err := s.ready(x); err != nil {
 			return nil, nil, err
 		}
-		p, err := s.plan(ctx, x, t)
+		pctx, cancel := context.WithTimeout(ctx, dbTimeout) // a stop waits for this
+		defer cancel()
+		p, err := s.plan(pctx, x, t)
 		if err != nil {
 			return nil, nil, err
 		}

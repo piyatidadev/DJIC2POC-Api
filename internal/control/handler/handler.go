@@ -4,6 +4,7 @@ package handler
 
 import (
 	"context"
+	"strings"
 
 	"github.com/gofiber/fiber/v2"
 
@@ -51,7 +52,8 @@ func (h *Handler) Register(r fiber.Router) {
 
 func actor(c *fiber.Ctx) control.Actor {
 	p, _ := middleware.Principal(c)
-	return control.Actor{UserID: p.UserID, Username: p.Username, IP: c.IP(), Admin: p.Role == domain.RoleAdmin}
+	// Cloned: Fiber reuses the buffer behind c.IP(), and the service keeps the actor after the request.
+	return control.Actor{UserID: p.UserID, Username: p.Username, IP: strings.Clone(c.IP()), Admin: p.Role == domain.RoleAdmin}
 }
 
 var errBody = domain.ErrInvalid("body ไม่ถูกต้อง")
