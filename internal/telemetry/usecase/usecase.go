@@ -89,7 +89,7 @@ var (
 	emitEvery      = 200 * time.Millisecond // ≤ 5 updates/s/device to the web (doc)
 	pointEvery     = time.Second            // telemetry_point: 1 per second
 	latestTTL      = 60 * time.Second       // latest:{sn} (doc)
-	offlineAfter   = 30 * time.Second
+	OfflineAfter   = 30 * time.Second
 	landedAfter    = 30 * time.Second // on the ground this long = flight ended (doc)
 	lostAfter      = 2 * time.Minute  // silent in the air this long = flight ended
 	forgetAfter    = 10 * time.Minute
@@ -452,7 +452,7 @@ func (s *Service) Sweep(ctx context.Context) {
 		st := s.state(sn)
 		st.mu.Lock()
 		silent := now.Sub(st.lastSeen)
-		if st.live.Online && silent >= offlineAfter {
+		if st.live.Online && silent >= OfflineAfter {
 			st.live.Online = false
 			if err := s.Latest.Set(ctx, st.live, latestTTL); err != nil {
 				s.warn("latest", err, "telemetry.redis_write")
@@ -461,7 +461,7 @@ func (s *Service) Sweep(ctx context.Context) {
 		}
 		// shortcut: saved only once silent, so a server restart while a device
 		// is online loses its last osd time; save periodically if that matters.
-		if !st.lastSeen.Equal(st.savedSeen) && silent >= offlineAfter {
+		if !st.lastSeen.Equal(st.savedSeen) && silent >= OfflineAfter {
 			if err := s.Devices.MarkSeen(ctx, sn, st.lastSeen); err != nil {
 				s.warn("seen", err, "telemetry.mark_seen") // retried by the next sweep
 			} else {

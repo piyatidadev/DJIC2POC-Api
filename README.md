@@ -20,6 +20,7 @@ Design reference: `DJI_C2_POC_design.html` (14 Dec 2026).
 | telemetry: live status, flights, `GET /flights` and `/flights/{id}/track` | |
 | control: click-to-fly with the pilot's consent, stop, return home, photo; tested with `c2-sim` only | |
 | media: Pilot 2 uploads to MinIO (STS), thumbnails, photos page API | |
+| settings: `GET /settings` (admin), read-only: DJI app, addresses for Pilot 2, limits; never the secrets | |
 | compose (traefik, postgres+postgis, redis, mosquitto, c2-server, web), CI | |
 
 ## Layout

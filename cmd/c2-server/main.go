@@ -194,6 +194,7 @@ func run(cfg config.Config, log zerolog.Logger) error {
 	api := app.Group("/api/v1")
 	authhandler.New(authSvc, issuer, cfg.CookieSecure).Register(api)
 	audithandler.New(auditRec, issuer).Register(api)
+	registerSettings(api, issuer, cfg)
 	eventshandler.New(alerts, auditRec, issuer, log).Register(api)
 	geohandler.New(zones, auditRec, issuer, log).Register(api)
 	liveHTTP := livehandler.New(liveSvc, auditRec, issuer, log)

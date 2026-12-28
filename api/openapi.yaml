@@ -740,6 +740,19 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
 
+  /settings:
+    get:
+      summary: Settings c2-server runs with, read-only (admin)
+      description: Set by environment variables, Docker secrets or fixed in the code. Secrets are never returned, only whether they are set.
+      responses:
+        "200":
+          description: Settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Settings" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
   /alerts:
     get:
       summary: Device alerts (HMS alarms, return to home, stick control lost, flying in a no-fly zone or outside the allowed ones, takeoff and landing, low battery, strong wind, weak video link, live video started), newest first
@@ -1220,6 +1233,45 @@ components:
         started_at: { type: string, format: date-time }
         lens: { type: string, description: "lens in use, empty until the controller reports it", examples: [wide] }
         lenses: { type: array, items: { type: string }, description: what the picture can switch to, examples: [[wide, zoom, thermal]] }
+    Settings:
+      type: object
+      required: [dji, endpoints, limits]
+      properties:
+        dji:
+          type: object
+          required: [app_id, app_key_set, license_set, platform_name, workspace_name, workspace_id]
+          properties:
+            app_id: { type: string, description: empty when not set }
+            app_key_set: { type: boolean }
+            license_set: { type: boolean }
+            platform_name: { type: string }
+            workspace_name: { type: string }
+            workspace_id: { type: string, format: uuid }
+        endpoints:
+          type: object
+          description: Addresses the remote controller uses
+          required: [pilot, mqtt, s3, rtmp]
+          properties:
+            pilot: { type: string }
+            mqtt: { type: string, description: "also used for DRC; empty = no broker" }
+            s3: { type: string, description: "empty = uploads off" }
+            rtmp: { type: string }
+        limits:
+          type: object
+          required: [flight, takeoff_enabled, live_quality_default, offline_after_seconds]
+          properties:
+            flight:
+              type: object
+              required: [height_min_m, height_max_m, speed_max_ms, home_distance_max_m, battery_keep_percent]
+              properties:
+                height_min_m: { type: integer }
+                height_max_m: { type: integer }
+                speed_max_ms: { type: integer }
+                home_distance_max_m: { type: integer }
+                battery_keep_percent: { type: integer }
+            takeoff_enabled: { type: boolean }
+            live_quality_default: { type: integer, minimum: 0, maximum: 4 }
+            offline_after_seconds: { type: integer }
     AuditEntry:
       type: object
       required: [id, ts, username, action, target, detail, ip]

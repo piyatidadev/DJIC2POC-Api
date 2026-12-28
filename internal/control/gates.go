@@ -45,6 +45,20 @@ const (
 	rthAltitude       = 100 // m above takeoff
 )
 
+// Limits are the fixed limits of a flight, for the settings page.
+type Limits struct {
+	HeightMin   int `json:"height_min_m"` // above the takeoff point
+	HeightMax   int `json:"height_max_m"`
+	SpeedMax    int `json:"speed_max_ms"`
+	HomeMax     int `json:"home_distance_max_m"`
+	BatteryKeep int `json:"battery_keep_percent"` // left when back at the takeoff point
+}
+
+// FlightLimits returns the limits that validate and plan enforce.
+func FlightLimits() Limits {
+	return Limits{HeightMin: heightMin, HeightMax: heightMax, SpeedMax: speedMax, HomeMax: homeMax, BatteryKeep: batteryKeep}
+}
+
 // Target is where to fly, as the operator thinks of it.
 type Target struct {
 	Lat       float64 `json:"lat"`
